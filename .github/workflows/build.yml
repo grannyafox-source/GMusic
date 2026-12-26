@@ -2,12 +2,19 @@ name: Build GMusic
 on:
   push:
   workflow_dispatch:
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   app:
     name: Build the iPhone app
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Test the lyrics engine
+        run: |
+          set -o pipefail
+          swift test --package-path LyricsKit 2>&1 | tee test.log
       - name: Create the Xcode project
         run: |
           brew install xcodegen
@@ -24,7 +31,7 @@ jobs:
           {
             echo "## Build errors (copy everything below and send it to Claude)"
             echo '```'
-            grep -E "error:" build.log | sort -u | sed "s|$GITHUB_WORKSPACE/||g" | head -80
+            grep -hE "error:" test.log build.log | sort -u | sed "s|$GITHUB_WORKSPACE/||g" | head -80
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Package
@@ -36,16 +43,3 @@ jobs:
         with:
           name: GMusic-ipa
           path: GMusic.ipa
-  tests:
-    name: Test the lyrics engine
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run tests
-        run: |
-          set -o pipefail
-          swift test --package-path LyricsKit 2>&1 | tee test.log
-      - name: List failures
-        if: failure()
-        run: |
-          { echo "## Test failures"; echo '```'; grep -E "error:" test.log | sort -u | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
