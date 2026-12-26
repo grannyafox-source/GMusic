@@ -8,9 +8,17 @@ concurrency:
 jobs:
   app:
     name: Build the iPhone app
-    runs-on: macos-26
+    # Intel Macs: the Apple-silicon ones had long queues. Either kind builds for iPhone.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Choose Xcode 26
+        run: |
+          ls -d /Applications/Xcode_*.app
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos
       - name: Test the lyrics engine
         run: |
           set -o pipefail
