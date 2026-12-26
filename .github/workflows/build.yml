@@ -1,0 +1,51 @@
+name: Build GMusic
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  app:
+    name: Build the iPhone app
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project GMusic.xcodeproj -scheme GMusic -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log
+      - name: List errors
+        if: failure()
+        run: |
+          {
+            echo "## Build errors (copy everything below and send it to Claude)"
+            echo '```'
+            grep -E "error:" build.log | sort -u | sed "s|$GITHUB_WORKSPACE/||g" | head -80
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/GMusic.app Payload/
+          zip -qry GMusic.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GMusic-ipa
+          path: GMusic.ipa
+  tests:
+    name: Test the lyrics engine
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        run: |
+          set -o pipefail
+          swift test --package-path LyricsKit 2>&1 | tee test.log
+      - name: List failures
+        if: failure()
+        run: |
+          { echo "## Test failures"; echo '```'; grep -E "error:" test.log | sort -u | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
