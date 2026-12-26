@@ -73,7 +73,7 @@ struct CoverArt: View {
         } else if let url = track.artworkURL {
             AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.3) }
         } else {
-            ZStack { Color.orange.gradient; Image(systemName: "music.note").foregroundStyle(.white) }
+            ZStack { Rectangle().fill(Color.orange.gradient); Image(systemName: "music.note").foregroundStyle(.white) }
         }
     }
 }

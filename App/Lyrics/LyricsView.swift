@@ -50,7 +50,7 @@ struct LyricsView: View {
 
     /// Checks the song position many times a second but only changes state when the line changes.
     private var clock: some View {
-        TimelineView(.animation(minimumInterval: isPlaying ? 1 / 30 : 1 / 4)) { context in
+        TimelineView(.animation(minimumInterval: isPlaying ? 1.0 / 30.0 : 0.25)) { context in
             Color.clear.onChange(of: context.date, initial: true) {
                 let now = document.activeLine(at: time() + offset)
                 if now != active { active = now }
@@ -128,7 +128,7 @@ private struct LineView: View {
     var body: some View {
         // Only the line being sung redraws every frame.
         if isActive && isTimedByWord {
-            TimelineView(.animation(minimumInterval: isPlaying ? nil : 1 / 4)) { _ in content(at: time()) }
+            TimelineView(.animation(minimumInterval: isPlaying ? 1.0 / 60.0 : 0.25)) { _ in content(at: time()) }
         } else {
             content(at: nil)
         }

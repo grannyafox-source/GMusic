@@ -51,3 +51,21 @@ jobs:
         with:
           name: GMusic-ipa
           path: GMusic.ipa
+      - name: Open the app in a simulator
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          xcodebuild -project GMusic.xcodeproj -scheme GMusic -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath sim ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build > sim.log 2>&1 || { grep "error:" sim.log; exit 1; }
+          ID=$(xcrun simctl list devices available | grep "iPhone 1[67]" | grep -oE "[0-9A-F-]{36}" | tail -1)
+          xcrun simctl boot "$ID"; xcrun simctl bootstatus "$ID" -b > /dev/null
+          xcrun simctl install "$ID" sim/Build/Products/Debug-iphonesimulator/GMusic.app
+          shot() { xcrun simctl io "$ID" screenshot "$1.png" > /dev/null 2>&1; sips -Z 1000 -s format jpeg -s formatOptions 70 "$1.png" --out "$1.jpg" > /dev/null; base64 -i "$1.jpg" | fold -w 3000 | sed "s/^/SHOT:$1:/"; }
+          SIMCTL_CHILD_GMUSIC_DEMO="$PWD/.github/demo" xcrun simctl launch --console-pty "$ID" com.example.gmusic > app.log 2>&1 &
+          for i in $(seq 1 90); do grep -q "demo ready" app.log && break; sleep 1; done
+          sleep 4; shot portrait
+          sleep 13; shot landscape
+          xcrun simctl spawn "$ID" launchctl list | grep -i gmusic && echo "SMOKE: still running" || echo "SMOKE: the app has stopped"
+          tail -20 app.log | sed 's/^/APPLOG: /'
+          xcrun simctl terminate "$ID" com.example.gmusic || true
+          xcrun simctl launch "$ID" com.example.gmusic > /dev/null; sleep 6; shot library
