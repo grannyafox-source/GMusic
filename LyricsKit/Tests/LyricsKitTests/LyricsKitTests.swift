@@ -172,6 +172,20 @@ final class LyricsKitTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["GMUSIC_LIVE"] != nil else { throw XCTSkip("Live check is off") }
         let song = TrackIdentity(title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", duration: 200, isrc: "USUG11904206")
         var noISRC = song; noISRC.isrc = nil
+        // Shapes only: no lyric text is written to the log.
+        for address in ["https://lrc.red/s/USUG11904206.song.json", "https://lrc.red/search.json?q=blinding%20lights%20the%20weeknd",
+                        "https://music.xianqiao.wang/neteaseapiv2/search?limit=3&type=1&keywords=blinding%20lights%20the%20weeknd"] {
+            do {
+                let data = try await HTTP.get(address, [:]) ?? Data()
+                let root = try? JSONSerialization.jsonObject(with: data)
+                func shape(_ value: Any?, _ depth: Int) -> String {
+                    if let object = value as? [String: Any] { return depth == 0 ? "{…}" : "{" + object.keys.sorted().prefix(14).map { "\($0):\(shape(object[$0], depth - 1))" }.joined(separator: ",") + "}" }
+                    if let list = value as? [Any] { return "[\(list.count) " + (depth == 0 ? "" : shape(list.first, depth - 1)) + "]" }
+                    return value == nil ? "not JSON, \(data.count) bytes" : value is String ? "text" : "number"
+                }
+                print("LIVE: shape \(address.prefix(60)): \(shape(root, 4))")
+            } catch { print("LIVE: shape \(address.prefix(60)): error \(error)") }
+        }
         for provider in [UnisonProvider(), LRCLIBProvider(), LRCRedProvider(), BetterLyricsProvider(key: nil), NetEaseProvider()] as [any LyricsProvider] {
             for (label, track) in [("isrc", song), ("search", noISRC)] {
                 do {

@@ -34,7 +34,7 @@ struct HTTP: Sendable {
     static let userAgent = "GMusic/0.1 (iOS lyrics client)"
     static func get(_ base: String, _ query: [String: String?], headers: [String: String] = [:]) async throws -> Data? {
         var parts = URLComponents(string: base)!
-        parts.queryItems = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }.sorted { $0.name < $1.name }
+        parts.queryItems = (parts.queryItems ?? []) + query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }.sorted { $0.name < $1.name }
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
         // URLComponents leaves "+" alone, and servers read it as a space.
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

@@ -6,7 +6,10 @@ public struct LRCRedProvider: LyricsProvider {
     public init() {}
     private struct Search: Decodable { var hits: [Hit]? }
     private struct Hit: Decodable { var isrc: String?; var title: String?; var artist: String?; var album: String?; var duration: Double? }
-    private struct Song: Decodable { var source: String?; var lyrics: String? }
+    struct Song: Decodable {
+        /// The original TTML. The reply also carries a parsed copy, which is not needed.
+        var source: String?
+    }
 
     public func lyrics(for track: TrackIdentity) async throws -> [LyricsResult] {
         if let isrc = Self.valid(track.isrc), let result = try await song(isrc, match: 1) { return [result] }
@@ -23,7 +26,8 @@ public struct LRCRedProvider: LyricsProvider {
     private func song(_ isrc: String, match: Double) async throws -> LyricsResult? {
         guard let data = try await HTTP.get("https://lrc.red/s/\(isrc).song.json", [:]) else { return nil }
         let song = try JSONDecoder().decode(Song.self, from: data)
-        let document = [song.source, song.lyrics].compactMap { $0 }.filter { !$0.isEmpty }.lazy.compactMap { try? LyricsImporter.parse($0) }.first
+        guard let source = song.source, !source.isEmpty else { return nil }
+        let document: LyricsDocument? = try LyricsImporter.parse(source)
         return document.map { LyricsResult(id: "lrcred-\(isrc)", providerID: id, providerName: name, document: $0, match: match, attribution: "Lyrics from LRC.RED (https://lrc.red)") }
     }
     static func valid(_ isrc: String?) -> String? {
