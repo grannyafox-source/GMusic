@@ -32,13 +32,15 @@ public enum ProviderError: LocalizedError {
 
 struct HTTP: Sendable {
     static let userAgent = "GMusic/0.1 (iOS lyrics client)"
-    static func get(_ base: String, _ query: [String: String?]) async throws -> Data? {
+    static func get(_ base: String, _ query: [String: String?], headers: [String: String] = [:]) async throws -> Data? {
         var parts = URLComponents(string: base)!
         parts.queryItems = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }.sorted { $0.name < $1.name }
+        if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
         // URLComponents leaves "+" alone, and servers read it as a space.
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         var request = URLRequest(url: parts.url!, timeoutInterval: 8)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         let (data, response) = try await URLSession.shared.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code == 404 { return nil }
@@ -141,17 +143,15 @@ public struct UnavailableSource: Identifiable, Sendable {
     public let name: String
     public let reason: String
     public static let all: [UnavailableSource] = [
+        .init(name: "Spotify", reason: "No official lyrics API. The tool that was suggested signs in with your private Spotify cookie."),
+        .init(name: "Apple Music", reason: "Apple's API gives apps no access to lyric text."),
+        .init(name: "YouTube Music", reason: "No official lyrics API."),
         .init(name: "SimpMusic Lyrics", reason: "Its server only answers SimpMusic's own apps. Needs the project's permission."),
-        .init(name: "Better Lyrics Portato", reason: "Word timing converted from QQ Music. Needs an API key from Better Lyrics."),
         .init(name: "Paxsenix", reason: "Needs the maintainer to approve this app, and has no published terms."),
         .init(name: "LyricsPlus", reason: "Relays other services' lyrics. Terms still to be confirmed."),
         .init(name: "Spicy Lyrics", reason: "No public API found. Import its TTML files instead."),
-        .init(name: "Apple Music", reason: "Apple gives apps no access to lyric text."),
-        .init(name: "Spotify", reason: "No official lyrics API."),
-        .init(name: "YouTube Music", reason: "No official lyrics API."),
-        .init(name: "Musixmatch", reason: "Needs a commercial contract and key."),
+        .init(name: "QQ Music", reason: "No public API. Some of its timings reach you through Better Lyrics."),
         .init(name: "LyricFind", reason: "Needs a commercial contract."),
         .init(name: "Genius", reason: "The official API links to lyrics but does not include the text."),
-        .init(name: "NetEase and QQ Music", reason: "No public API for outside apps."),
     ]
 }

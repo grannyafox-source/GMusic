@@ -4,17 +4,17 @@ An iOS music player built around word-by-word and syllable-by-syllable lyrics. i
 
 ## Status
 
-It builds with Xcode 26.3 and the lyrics engine passes its 14 tests. The app itself has not been tested on a device yet.
+It builds with Xcode 26.3 and the lyrics engine passes its tests. The app itself has not been tested on a device yet.
 
 | Works in code | Not built yet |
 | --- | --- |
 | Local songs, lock screen controls, AirPlay | Community server, comments, profiles |
 | Silent music video behind the lyrics, following the song | Playlist transfer |
 | Animated art in the header or at the side | Equalizer, visualizers |
-| TTML, LRC, enhanced LRC, SRT, VTT and text import | AI timing (Lyricarr server) |
-| Unison and LRCLIB, source order, switching versions | Widgets, Live Activities, CarPlay |
-| Lyrics Studio: tap to time, preview, checks, export | Waveform, drag editing |
-| Apple Music search and playback | Themes and plugins |
+| TTML, LRC, enhanced LRC, SRT, VTT and text import | Vocal separation before AI listening |
+| Unison, LRC.RED, Better Lyrics, LRCLIB, Musixmatch (own key), NetEase (off by default) | Widgets, Live Activities, CarPlay |
+| Lyrics Studio, and AI lyrics made on the phone with Whisper | Waveform, drag editing |
+| Apple Music search and playback; YouTube search and playlists in YouTube's own player | Themes and plugins |
 
 ## Build and install from Windows
 
@@ -35,3 +35,7 @@ With a Mac and Xcode 26: `brew install xcodegen && xcodegen generate && open GMu
 - `App/Studio`, `App/Library`, `App/AppleMusic`, `App/Settings`: one folder per area.
 
 To add a lyric source, conform to `LyricsProvider` and add it to `LyricsController.available`.
+
+## Third-party code
+
+AI lyrics use [WhisperKit](https://github.com/argmaxinc/argmax-oss-swift) (MIT) and OpenAI Whisper models, which the app downloads when you first use the feature.

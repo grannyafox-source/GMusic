@@ -6,11 +6,12 @@ struct GMusicApp: App {
     @State private var library = LibraryStore()
     @State private var player = PlaybackEngine()
     @State private var lyrics = LyricsController()
+    @State private var ai = LyricsAI()
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(library).environment(player).environment(lyrics)
+                .environment(library).environment(player).environment(lyrics).environment(ai)
                 .tint(.orange)
         }
     }
@@ -25,7 +26,7 @@ struct RootView: View {
         TabView {
             LibraryView(openPlayer: { showPlayer = true }).miniPlayer(open: $showPlayer)
                 .tabItem { Label("Library", systemImage: "music.note.house") }
-            AppleMusicView(openPlayer: { showPlayer = true }).miniPlayer(open: $showPlayer)
+            SearchView(openPlayer: { showPlayer = true }).miniPlayer(open: $showPlayer)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
             StudioView()
                 .tabItem { Label("Lyrics Studio", systemImage: "waveform.badge.mic") }

@@ -9,12 +9,14 @@ struct StudioView: View {
     @State private var session: SyncSession?
     @State private var previewing = false
     @State private var confirmReset = false
+    @State private var showsAI = false
 
     var body: some View {
         NavigationStack {
             Group { if session != nil { sync } else { write } }
                 .navigationTitle("Lyrics Studio").navigationBarTitleDisplayMode(.inline)
         }
+        .sheet(isPresented: $showsAI) { AILyricsSheet { session = SyncSession(document: $0) } }
         .task { restore() }
         .onChange(of: session?.document) { save() }
         .onChange(of: text) { save() }
@@ -30,6 +32,7 @@ struct StudioView: View {
                 if let current = lyrics.current {
                     Button("Edit current lyrics") { session = SyncSession(document: current.document) }
                 }
+                if player.track?.origin == .localFile { Button("AI draft", systemImage: "sparkles") { showsAI = true } }
                 Spacer()
                 Button("Start timing") { session = SyncSession(text: text) }.buttonStyle(.borderedProminent)
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -105,4 +105,80 @@ final class LyricsKitTests: XCTestCase {
         }
         XCTAssertNotEqual(BackdropRules.decide(audio: .localFile, video: .youtube), .synced)
     }
+
+    // MARK: AI lyrics
+
+    func testDraftSplitsLinesAndDropsMusicNotes() throws {
+        let heard = [HeardWord(" [Music]", 0, 4), HeardWord(" Paper", 5, 5.6), HeardWord(" boats,", 5.6, 6.2), HeardWord("♪", 6.2, 6.5),
+                     HeardWord(" sail", 8, 8.4), HeardWord(" home.", 8.4, 9)]
+        let doc = try AIAlignment.draft(from: heard)
+        XCTAssertEqual(doc.lines.map(\.text), ["Paper boats", "sail home"])
+        XCTAssertEqual(doc.lines[0].words[0].syllables.map(\.text), ["Pa", "per"])
+        XCTAssertEqual(doc.lines[0].words[0].syllables.last?.end, 5.6)
+        XCTAssertThrowsError(try AIAlignment.draft(from: [HeardWord("[Music]", 0, 9)]))
+    }
+    func testAlignKeepsWordsAndFillsGaps() throws {
+        let doc = try LyricsImporter.parse("Every light on the water\nTurns to gold")
+        let heard = [HeardWord("every", 1, 1.5), HeardWord("lite", 1.5, 2), HeardWord("the", 2.4, 2.6), HeardWord("water", 2.6, 3.2),
+                     HeardWord("turns", 5, 5.4), HeardWord("two", 5.4, 5.6), HeardWord("gold", 5.6, 6.5)]
+        let out = try AIAlignment.align(doc, to: heard)
+        XCTAssertEqual(out.lines.map(\.text), doc.lines.map(\.text))
+        XCTAssertEqual(out.lines[0].start, 1)
+        XCTAssertEqual(out.lines[1].start, 5)
+        let on = try XCTUnwrap(out.lines[0].words[2].syllables.first)
+        XCTAssertGreaterThanOrEqual(on.start ?? 0, 2); XCTAssertLessThanOrEqual(on.end ?? 9, 2.41)
+        XCTAssertTrue(LyricsValidator.check(out).isEmpty)
+        XCTAssertThrowsError(try AIAlignment.align(doc, to: [HeardWord("completely", 1, 2), HeardWord("different", 2, 3)]))
+    }
+    func testAlignUsesLineTimesForRepeats() throws {
+        let doc = try LRC.parse("[00:01.00]light it up\n[00:20.00]light it up\n[00:23.00]")
+        let heard = [HeardWord("light", 20, 20.4), HeardWord("it", 20.4, 20.6), HeardWord("up", 20.6, 21)]
+        let out = try AIAlignment.align(doc, to: heard)
+        XCTAssertEqual(out.lines[1].start, 20)
+        XCTAssertLessThan(out.lines[0].start ?? 99, 3)
+    }
+    func testSyllables() {
+        for (word, parts) in ["lantern": ["lan", "tern"], "table": ["ta", "ble"], "home": ["home"], "walked": ["walked"], "wanted": ["wan", "ted"],
+                              "water": ["wa", "ter"], "together": ["to", "ge", "ther"], "さくら": ["さ", "く", "ら"], "don't": ["don't"]] {
+            XCTAssertEqual(Syllabifier.split(word), parts, word)
+        }
+    }
+
+    // MARK: New sources
+
+    func testMusixmatchRichSync() throws {
+        let doc = try MusixmatchFormat.richSync(#"[{"ts":1.5,"te":3,"l":[{"c":"One","o":0},{"c":" ","o":0.4},{"c":"two","o":0.5}],"x":"One two"}]"#)
+        XCTAssertEqual(doc.lines[0].text, "One two")
+        XCTAssertEqual(doc.lines[0].words[1].syllables[0], Syllable("two", start: 2, end: 3))
+    }
+    func testNetEase() throws {
+        let doc = try XCTUnwrap(NetEaseFormat.parse(karaoke: "[1000,2000](0,500)Don't(0,1) (0,151)go", lines: nil, translation: "[00:01.10]No te vayas"))
+        XCTAssertEqual(doc.lines[0].text, "Don't go")
+        XCTAssertEqual(doc.lines[0].translation, "No te vayas")
+        let plain = try XCTUnwrap(NetEaseFormat.parse(karaoke: nil, lines: "[00:00.00]作词 : Someone\n[00:02.00]Hello", translation: nil))
+        XCTAssertEqual(plain.lines.map(\.text), ["Hello"])
+    }
+    func testYouTubeText() {
+        XCTAssertEqual(YouTubeData.seconds("PT1H2M3S"), 3723)
+        XCTAssertEqual(YouTubeData.playlistID(from: "https://music.youtube.com/playlist?list=PLabc123DEF_456-x"), "PLabc123DEF_456-x")
+        let topic = YouTubeData.identity(title: "Hello", channel: "Adele - Topic", duration: 295, id: "x")
+        XCTAssertEqual([topic.title, topic.artist], ["Hello", "Adele"])
+        let video = YouTubeData.identity(title: "Adele - Hello (Official Music Video)", channel: "AdeleVEVO", duration: 367, id: "x")
+        XCTAssertEqual([video.title, video.artist], ["Hello", "Adele"])
+    }
+
+    /// Asks the real servers, only when the build sets GMUSIC_LIVE. A server being down must not fail the build.
+    func testLiveSources() async throws {
+        guard ProcessInfo.processInfo.environment["GMUSIC_LIVE"] != nil else { throw XCTSkip("Live check is off") }
+        let song = TrackIdentity(title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", duration: 200, isrc: "USUG11904206")
+        var noISRC = song; noISRC.isrc = nil
+        for provider in [UnisonProvider(), LRCLIBProvider(), LRCRedProvider(), BetterLyricsProvider(key: nil), NetEaseProvider()] as [any LyricsProvider] {
+            for (label, track) in [("isrc", song), ("search", noISRC)] {
+                do {
+                    let found = try await provider.lyrics(for: track)
+                    print("LIVE: \(provider.name) [\(label)]: \(found.count) found, " + found.prefix(3).map { "\($0.document.level.label), \($0.document.lines.count) lines, match \(String(format: "%.2f", $0.match))" }.joined(separator: "; "))
+                } catch { print("LIVE: \(provider.name) [\(label)]: error \(error)") }
+            }
+        }
+    }
 }

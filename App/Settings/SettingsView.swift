@@ -18,6 +18,14 @@ struct SettingsView: View {
                 } header: { Text("Lyrics sources") } footer: {
                     Text("Files you import always come first. After that the best timing wins, unless you turn on your own order. The song's title, artist, album, length and ISRC are sent to the sources that are on.")
                 }
+                Section {
+                    SecretField(title: "YouTube Data API", secret: .youtube)
+                    SecretField(title: "Musixmatch", secret: .musixmatch)
+                    SecretField(title: "Better Lyrics (optional)", secret: .betterLyrics)
+                } header: { Text("API keys") } footer: {
+                    Text("Keys are kept in this iPhone's Keychain. Get them from console.cloud.google.com, developer.musixmatch.com and the Better Lyrics project.")
+                }
+                AIModelSection()
                 Section("Not available yet") {
                     ForEach(UnavailableSource.all) { source in
                         VStack(alignment: .leading, spacing: 2) { Text(source.name); Text(source.reason).font(.caption).foregroundStyle(.secondary) }
@@ -27,7 +35,7 @@ struct SettingsView: View {
                     LabeledContent("Local files", value: "Full support")
                     LabeledContent("Apple Music", value: "Needs a subscription")
                     LabeledContent("Spotify", value: "Unavailable")
-                    LabeledContent("YouTube Music", value: "Unavailable")
+                    LabeledContent("YouTube", value: "Video player, needs a key")
                 }
             }
             .navigationTitle("Settings").toolbar { EditButton() }

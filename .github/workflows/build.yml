@@ -22,7 +22,7 @@ jobs:
       - name: Test the lyrics engine
         run: |
           set -o pipefail
-          swift test --package-path LyricsKit 2>&1 | tee test.log
+          GMUSIC_LIVE=1 swift test --package-path LyricsKit 2>&1 | tee test.log
       - name: Create the Xcode project
         run: |
           brew install xcodegen

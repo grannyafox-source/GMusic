@@ -17,8 +17,10 @@ struct Track: Identifiable, Codable, Hashable {
     /// Apple Music only.
     var catalogID: String?
     var artworkURL: URL?
+    /// YouTube only.
+    var youtubeID: String?
 
-    var identity: TrackIdentity { TrackIdentity(title: title, artist: artist, album: album, duration: duration, isrc: isrc) }
+    var identity: TrackIdentity { TrackIdentity(title: title, artist: artist, album: album, duration: duration, isrc: isrc, youtubeID: youtubeID) }
 }
 
 enum MediaFolder {

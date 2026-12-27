@@ -19,7 +19,7 @@ struct NowPlayingView: View {
     @State private var picking = Pick.lyrics
     @State private var importing = false
 
-    enum Sheet: Identifiable { case sources; var id: Self { self } }
+    enum Sheet: Identifiable { case sources, ai; var id: Self { self } }
     enum Pick { case lyrics, video, loop }
 
     var body: some View {
@@ -34,7 +34,12 @@ struct NowPlayingView: View {
         .statusBarHidden(!showsControls)
         .simultaneousGesture(TapGesture().onEnded { wakeControls() })
         .onAppear { wakeControls() }
-        .sheet(item: $sheet) { _ in LyricsSourcesSheet() }
+        .sheet(item: $sheet) { which in
+            switch which {
+            case .sources: LyricsSourcesSheet()
+            case .ai: AILyricsSheet()
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: picking == .lyrics ? [.item] : [.movie]) { result in
             if case .success(let url) = result { take(url, as: picking) }
         }
@@ -131,7 +136,10 @@ struct NowPlayingView: View {
             VStack(spacing: 14) {
                 Text("No lyrics found").font(.title2.bold())
                 Text("Import a TTML or LRC file, or time them yourself in Lyrics Studio.").multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75))
-                Button("Import lyrics") { choose(.lyrics) }.buttonStyle(.bordered)
+                HStack {
+                    Button("Import lyrics") { choose(.lyrics) }.buttonStyle(.bordered)
+                    if player.track?.origin == .localFile { Button("Make with AI", systemImage: "sparkles") { sheet = .ai }.buttonStyle(.bordered) }
+                }
             }.padding(30).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ProgressView("Finding lyrics").tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -142,6 +150,7 @@ struct NowPlayingView: View {
         Menu {
             Button("Lyrics sources and timing", systemImage: "quote.bubble") { sheet = .sources }
             Button("Import lyrics file", systemImage: "doc.badge.plus") { choose(.lyrics) }
+            Button("AI lyrics", systemImage: "sparkles") { sheet = .ai }
             if player.track?.origin == .localFile {
                 Button("Choose music video", systemImage: "film") { choose(.video) }
                 Button("Choose animated art", systemImage: "square.stack") { choose(.loop) }

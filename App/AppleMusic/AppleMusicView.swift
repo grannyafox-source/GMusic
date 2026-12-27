@@ -1,7 +1,7 @@
 import MusicKit
 import SwiftUI
 
-/// Search and playback through Apple's own MusicKit. Needs the MusicKit service switched on for the App ID.
+/// Shown inside SearchView. Search and playback through Apple's own MusicKit. Needs the MusicKit service switched on for the App ID.
 struct AppleMusicView: View {
     @Environment(PlaybackEngine.self) private var player
     var openPlayer: () -> Void
@@ -12,7 +12,7 @@ struct AppleMusicView: View {
     @State private var searching = false
 
     var body: some View {
-        NavigationStack {
+        Group {
             Group {
                 if status == .authorized {
                     List(songs) { song in
@@ -36,7 +36,7 @@ struct AppleMusicView: View {
                         if status == .denied { Text("Access is off. Turn it on for GMusic in the Settings app.").font(.caption) }
                     }
                 }
-            }.navigationTitle("Search")
+            }
         }
     }
 
