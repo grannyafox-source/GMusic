@@ -151,8 +151,7 @@ struct ArtworkSheet: View {
                     if let problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     if let made { Button("Use this artwork", systemImage: "checkmark") { if let updated = library.attach(made, as: .loop, to: track.id) { player.refresh(updated) }; dismiss() } }
                 }
-                Section { Button("Make it move", systemImage: "wand.and.rays") { start { image in try await ArtworkMaker.onDevice(image) { part in Task { @MainActor in status = "Drawing, \(Int(part * 100))%" } } } } }
-                    header: { Text("Free, on this iPhone") } footer: { Text("Adds slow drift, a gentle swirl and moving light. No AI, nothing leaves the phone.") }
+                Section { Button("Make it move", systemImage: "wand.and.rays") { start { image in try await ArtworkMaker.onDevice(image) { part in Task { @MainActor in status = "Drawing, \(Int(part * 100))%" } } } } } header: { Text("Free, on this iPhone") } footer: { Text("Adds slow drift, a gentle swirl and moving light. No AI, nothing leaves the phone.") }
                 Section {
                     TextField("What should move", text: $prompt, axis: .vertical)
                     Button("Generate with AI", systemImage: "sparkles") { confirm = true }.disabled(Secrets.fal.value == nil)
