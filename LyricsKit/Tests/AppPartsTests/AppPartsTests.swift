@@ -37,17 +37,38 @@ final class AppPartsTests: XCTestCase {
             }
         }
     }
-    /// A tone starts 2 seconds into the file. The clock must read 2 seconds when it comes out.
-    func testClockMatchesTheEar() throws {
+    /// Silence, then a tone from the given second on.
+    private func lateTone(from start: Double, seconds: Double) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".caf")
         let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
-        try {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100 * 5)!
-            buffer.frameLength = buffer.frameCapacity
-            for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = n < 88200 ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
-            try file.write(from: buffer)
-        }()
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(44100 * seconds))!
+        buffer.frameLength = buffer.frameCapacity
+        for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Double(n) < start * 44100 ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
+        try file.write(from: buffer)
+        return url
+    }
+
+    /// The next song must come in exactly where the plan says, or beats will not line up.
+    func testNextSongComesInOnTime() throws {
+        for lead in [1.0, 2.5] {
+            let graph = SongGraph(offline: true)
+            _ = try graph.load(lateTone(from: 99, seconds: 12), at: 0, surround: false)
+            try graph.play()
+            _ = try graph.render(seconds: 4 - lead)
+            try graph.beginMix(to: lateTone(from: 6, seconds: 12), plan: MixPlan(outAt: 4, inAt: 1, length: 4, rate: 1, isBeatMatched: true))
+            var rendered = 4 - lead
+            while rendered < 11, try graph.render(seconds: 0.01) < 0.05 { rendered += 0.01; graph.step() }
+            print("LIVE: clock overlap, lead \(lead): tone due after 9.0 s, out after \(rendered) s, clock \(graph.time) (6.0 expected)")
+            XCTAssertEqual(rendered, 9, accuracy: 0.03)
+            XCTAssertEqual(graph.time, 6, accuracy: 0.03)
+            graph.stop()
+        }
+    }
+
+    /// A tone starts 2 seconds into the file. The clock must read 2 seconds when it comes out.
+    func testClockMatchesTheEar() throws {
+        let url = try lateTone(from: 2, seconds: 5)
         for surround in [false, true] {
             for start in [0.0, 1.0] {
                 let graph = SongGraph(offline: true)

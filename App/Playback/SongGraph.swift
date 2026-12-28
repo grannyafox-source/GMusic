@@ -132,6 +132,7 @@ final class SongGraph {
         back.player.volume = 0
         let wait = max(0.05, plan.outAt - (decks[front].time ?? time))
         back.player.play(at: AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate))
+        if offline { print("LIVE: clock samples: front \(clock.sampleTime), back \(back.player.lastRenderTime?.sampleTime ?? -1), engine \(engine.manualRenderingSampleTime), wait \(wait)") }
         mix = Mix(plan: plan, began: plan.outAt)
     }
 
