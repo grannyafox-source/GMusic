@@ -28,7 +28,7 @@ final class AppPartsTests: XCTestCase {
                 let level = try graph.render(seconds: 1.5)
                 print("LIVE: \(channels) channels, surround \(surround): level \(level), time \(graph.time)")
                 XCTAssertGreaterThan(level, 0.005)
-                XCTAssertEqual(graph.time, 2.5, accuracy: 0.15)
+                XCTAssertEqual(graph.time, 2.5, accuracy: 0.05)
                 // Seeking while playing must not disturb the engine.
                 _ = try graph.load(song(330, seconds: 6, channels: 2), at: 3, surround: !surround)
                 try graph.play()
@@ -80,7 +80,8 @@ final class AppPartsTests: XCTestCase {
         XCTAssertGreaterThan(quietest, 0.005, "there must be no gap")
         // 15.3 seconds after the start of the first render, the new song began at 1.0 about 4.4 seconds in.
         print("LIVE: overlap ended at \(graph.time), quietest \(quietest), ends \(ended)")
-        XCTAssertEqual(graph.time, 1 + (3.6 + 460.0 / 30 - 4), accuracy: 0.8)
+        // The new song plays 4% fast for 4 seconds, then eases back over 6.48.
+        XCTAssertEqual(graph.time, 1 + (3.6 + 460.0 / 30 - 4) + 0.16 + 0.13, accuracy: 0.06)
     }
 
     func testLyricLetters() throws {

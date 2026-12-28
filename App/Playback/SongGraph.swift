@@ -11,8 +11,8 @@ final class SongGraph {
         var token = 0
         var time: Double? {
             guard let file, let now = player.lastRenderTime, now.isSampleTimeValid, let mine = player.playerTime(forNodeTime: now) else { return nil }
-            // The speed unit holds sound back a little, so what is heard is behind what was read.
-            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime) / file.processingFormat.sampleRate - speed.latency * Double(speed.rate))
+            // The speed unit reads about 4000 frames before it plays them, and does not report it. Measured by testClockMatchesTheEar.
+            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime - 4000)) / file.processingFormat.sampleRate
         }
     }
     private struct Mix { var plan: MixPlan; var began: Double; var shown = false }
@@ -124,15 +124,14 @@ final class SongGraph {
 
     /// Lines the next song up. It starts by the audio clock, not by when this code happens to run.
     func beginMix(to url: URL, plan: MixPlan) throws {
-        guard !usesSurround, mix == nil, let clock = decks[front].player.lastRenderTime, clock.isHostTimeValid || offline else { return }
+        guard !usesSurround, mix == nil, let clock = decks[front].player.lastRenderTime, clock.isSampleTimeValid else { return }
         let file = try AVAudioFile(forReading: url)
         guard file.processingFormat.channelCount <= 2 else { return }
         let back = decks[1 - front]
         schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate)
         back.player.volume = 0
         let wait = max(0.05, plan.outAt - (decks[front].time ?? time))
-        back.player.play(at: offline ? AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate)
-                         : AVAudioTime(hostTime: clock.hostTime + AVAudioTime.hostTime(forSeconds: wait)))
+        back.player.play(at: AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate))
         mix = Mix(plan: plan, began: plan.outAt)
     }
 
