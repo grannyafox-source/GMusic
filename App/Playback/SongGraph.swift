@@ -11,7 +11,7 @@ final class SongGraph {
         var token = 0
         var time: Double? {
             guard let file, let now = player.lastRenderTime, now.isSampleTimeValid, let mine = player.playerTime(forNodeTime: now) else { return nil }
-            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime - SongGraph.readAhead)) / file.processingFormat.sampleRate
+            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime - SongGraph.readAhead)) / mine.sampleRate
         }
     }
     /// The speed unit reads this many frames before it plays them, and does not report it. Measured by testClockMatchesTheEar.
@@ -104,11 +104,13 @@ final class SongGraph {
 
     private func clear(_ deck: Deck) { deck.token += 1; deck.player.stop(); deck.file = nil; deck.player.volume = 1; deck.tone.bands[0].gain = 0; deck.speed.rate = 1 }
 
-    private func schedule(_ file: AVAudioFile, _ frame: AVAudioFramePosition, on deck: Deck, rate: Double) {
+    private func schedule(_ file: AVAudioFile, _ frame: AVAudioFramePosition, on deck: Deck, rate: Double, clock: Double? = nil) {
         deck.token += 1
         let token = deck.token
         deck.player.stop()
-        let format = file.processingFormat
+        // Both decks of an overlap run at one sample rate, so their clocks agree. The player converts the file.
+        let hertz = clock ?? engine.mainMixerNode.outputFormat(forBus: 0).sampleRate
+        let format = AVAudioFormat(standardFormatWithSampleRate: hertz > 0 ? hertz : 44100, channels: file.processingFormat.channelCount) ?? file.processingFormat
         engine.connect(deck.player, to: deck.speed, format: format)
         engine.connect(deck.speed, to: deck.tone, format: format)
         engine.connect(deck.tone, to: premix, format: format)
@@ -129,7 +131,7 @@ final class SongGraph {
         let file = try AVAudioFile(forReading: url)
         guard file.processingFormat.channelCount <= 2 else { return }
         let back = decks[1 - front]
-        schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate)
+        schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate, clock: clock.sampleRate)
         back.player.volume = 0
         let wait = max(0.15, plan.outAt - (decks[front].time ?? time))
         back.player.play(at: AVAudioTime(sampleTime: clock.sampleTime - Self.readAhead + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate))
