@@ -4,17 +4,22 @@ An iOS music player built around word-by-word and syllable-by-syllable lyrics. i
 
 ## Status
 
-It builds with Xcode 26.3 and the lyrics engine passes its tests. The app itself has not been tested on a device yet.
+It builds with Xcode 26. Tests cover the lyrics engine, the audio engine (rendered to memory on a Mac) and overlap timing. The app itself has not been tested on a device yet.
 
 | Works in code | Not built yet |
 | --- | --- |
-| Local songs, lock screen controls, AirPlay | Community server, comments, profiles |
-| Silent music video behind the lyrics, following the song | Playlist transfer |
-| Animated art in the header or at the side | Equalizer, visualizers |
-| TTML, LRC, enhanced LRC, SRT, VTT and text import | Vocal separation before AI listening |
-| Unison, LRC.RED, Better Lyrics, LRCLIB, Musixmatch (own key), NetEase (off by default) | Widgets, Live Activities, CarPlay |
-| Lyrics Studio, and AI lyrics made on the phone with Whisper | Waveform, drag editing |
-| Apple Music search and playback; YouTube search and playlists in YouTube's own player | Themes and plugins |
+| Local songs, lock screen controls, AirPlay, equalizer, section looping, AutoMix, surround | Community server, comments, profiles |
+| Silent music video behind the lyrics, following the song | Moving playlists out of GMusic |
+| Lyrics with letter wave, glow, lift, bold and glass styles | Vocal separation before AI listening |
+| TTML, LRC, enhanced LRC, SRT, VTT and text import | Widgets, Live Activities, CarPlay |
+| Paxsenix, Unison, LRC.RED, Better Lyrics, LRCLIB, Musixmatch (own key), NetEase (off by default) | Waveform, drag editing |
+| Lyrics Studio; AI lyrics on the phone, from your own words if you have them, one song or a playlist | Themes and plugins |
+| Genius meanings and credits (own token) | |
+| Playlist transfer in from Spotify, Apple Music, YouTube, CSV, M3U and text | |
+| Albums, EPs, playlists, song details, music packages | |
+| Animated artwork, music video upscaling (iOS 26) | |
+
+AutoMix is written for this app and follows the approach of [automix-engine](https://github.com/VertexSelection/automix-engine). Surround uses Apple's spatial audio, not Cavern or Resonance Audio.
 
 ## Build and install from Windows
 
