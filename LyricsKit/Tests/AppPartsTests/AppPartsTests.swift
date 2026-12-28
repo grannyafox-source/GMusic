@@ -38,28 +38,28 @@ final class AppPartsTests: XCTestCase {
         }
     }
     /// Silence, then a tone from the given second on.
-    private func lateTone(from start: Double, seconds: Double) throws -> URL {
+    private func lateTone(from start: Double, seconds: Double, rate: Double = 44100) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".caf")
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(44100 * seconds))!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate * seconds))!
         buffer.frameLength = buffer.frameCapacity
-        for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Double(n) < start * 44100 ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
+        for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Double(n) < start * rate ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
         try file.write(from: buffer)
         return url
     }
 
     /// The next song must come in exactly where the plan says, or beats will not line up.
     func testNextSongComesInOnTime() throws {
-        for lead in [1.0, 2.5] {
+        for (lead, oldRate, newRate) in [(1.0, 44100.0, 44100.0), (2.5, 44100, 44100), (2, 44100, 48000), (2, 48000, 44100)] {
             let graph = SongGraph(offline: true)
-            _ = try graph.load(lateTone(from: 99, seconds: 12), at: 0, surround: false)
+            _ = try graph.load(lateTone(from: 99, seconds: 12, rate: oldRate), at: 0, surround: false)
             try graph.play()
             _ = try graph.render(seconds: 4 - lead)
-            try graph.beginMix(to: lateTone(from: 6, seconds: 12), plan: MixPlan(outAt: 4, inAt: 1, length: 4, rate: 1, isBeatMatched: true))
+            try graph.beginMix(to: lateTone(from: 6, seconds: 12, rate: newRate), plan: MixPlan(outAt: 4, inAt: 1, length: 4, rate: 1, isBeatMatched: true))
             var rendered = 4 - lead
             while rendered < 11, try graph.render(seconds: 0.01) < 0.05 { rendered += 0.01; graph.step() }
-            print("LIVE: clock overlap, lead \(lead): tone due after 9.0 s, out after \(rendered) s, clock \(graph.time) (6.0 expected)")
+            print("LIVE: clock overlap, lead \(lead), \(oldRate) to \(newRate): tone due after 9.0 s, out after \(rendered) s, clock \(graph.time) (6.0 expected)")
             XCTAssertEqual(rendered, 9, accuracy: 0.03)
             XCTAssertEqual(graph.time, 6, accuracy: 0.03)
             graph.stop()

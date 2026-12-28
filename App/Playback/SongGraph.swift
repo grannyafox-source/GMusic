@@ -11,10 +11,11 @@ final class SongGraph {
         var token = 0
         var time: Double? {
             guard let file, let now = player.lastRenderTime, now.isSampleTimeValid, let mine = player.playerTime(forNodeTime: now) else { return nil }
-            // The speed unit reads about 4000 frames before it plays them, and does not report it. Measured by testClockMatchesTheEar.
-            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime - 4000)) / file.processingFormat.sampleRate
+            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime - SongGraph.readAhead)) / file.processingFormat.sampleRate
         }
     }
+    /// The speed unit reads this many frames before it plays them, and does not report it. Measured by testClockMatchesTheEar.
+    private static let readAhead: AVAudioFramePosition = 4000
     private struct Mix { var plan: MixPlan; var began: Double; var shown = false }
 
     static let bands: [Float] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -130,9 +131,8 @@ final class SongGraph {
         let back = decks[1 - front]
         schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate)
         back.player.volume = 0
-        let wait = max(0.05, plan.outAt - (decks[front].time ?? time))
-        back.player.play(at: AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate))
-        if offline { print("LIVE: clock samples: front \(clock.sampleTime), back \(back.player.lastRenderTime?.sampleTime ?? -1), engine \(engine.manualRenderingSampleTime), wait \(wait)") }
+        let wait = max(0.15, plan.outAt - (decks[front].time ?? time))
+        back.player.play(at: AVAudioTime(sampleTime: clock.sampleTime - Self.readAhead + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate))
         mix = Mix(plan: plan, began: plan.outAt)
     }
 
