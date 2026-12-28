@@ -11,7 +11,8 @@ final class SongGraph {
         var token = 0
         var time: Double? {
             guard let file, let now = player.lastRenderTime, now.isSampleTimeValid, let mine = player.playerTime(forNodeTime: now) else { return nil }
-            return Double(startFrame + max(0, mine.sampleTime)) / file.processingFormat.sampleRate
+            // The speed unit holds sound back a little, so what is heard is behind what was read.
+            return Double(startFrame) / file.processingFormat.sampleRate + max(0, Double(mine.sampleTime) / file.processingFormat.sampleRate - speed.latency * Double(speed.rate))
         }
     }
     private struct Mix { var plan: MixPlan; var began: Double; var shown = false }
@@ -28,6 +29,7 @@ final class SongGraph {
     private var usesSurround = false
     private var surroundID = 0
     private var held = 0.0
+    private var begin = 0.0
     private var mix: Mix?
     private var isRunning = false
     var onEnd: () -> Void = {}
@@ -64,9 +66,11 @@ final class SongGraph {
         equalizer.bypass = !on
     }
 
-    /// The position of the song on screen.
+    /// How long the headphones or speakers take to play what they are sent. Bluetooth can take a fifth of a second.
+    var outputDelay = 0.0
+    /// The position of the song as it is heard, so that lyrics line up with the ear.
     var time: Double {
-        if isRunning, let now = usesSurround ? surround.time : decks[front].time { held = now }
+        if isRunning, let now = usesSurround ? surround.time : decks[front].time { held = max(begin, now - outputDelay) }
         return held
     }
 
@@ -77,7 +81,7 @@ final class SongGraph {
         let file = try AVAudioFile(forReading: url)
         let rate = file.processingFormat.sampleRate, frame = min(max(0, AVAudioFramePosition(seconds * rate)), max(0, file.length - 1))
         decks.forEach(clear); surround.stop()
-        held = Double(frame) / rate
+        held = Double(frame) / rate; begin = held
         usesSurround = wanted || file.processingFormat.channelCount > 2
         if usesSurround {
             surroundID = surround.load(file, at: frame, engine: engine, output: premix) { [weak self] id in
@@ -126,7 +130,7 @@ final class SongGraph {
         let back = decks[1 - front]
         schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate)
         back.player.volume = 0
-        let wait = max(0.05, plan.outAt - time)
+        let wait = max(0.05, plan.outAt - (decks[front].time ?? time))
         back.player.play(at: offline ? AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate)
                          : AVAudioTime(hostTime: clock.hostTime + AVAudioTime.hostTime(forSeconds: wait)))
         mix = Mix(plan: plan, began: plan.outAt)
@@ -145,7 +149,7 @@ final class SongGraph {
         old.tone.bands[0].gain = Float(levels.oldBass); new.tone.bands[0].gain = Float(levels.newBass)
         new.speed.rate = Float(levels.newRate)
         if !now.shown, since >= now.plan.length / 2 {
-            now.shown = true; mix = now; front = 1 - front
+            now.shown = true; mix = now; front = 1 - front; begin = 0
             onHandover()
             return
         }

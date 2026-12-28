@@ -106,6 +106,7 @@ final class PlaybackEngine {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
+            graph.outputDelay = AVAudioSession.sharedInstance().outputLatency
             try graph.play()
             isPlaying = true
         } catch { isPlaying = false; errorMessage = "Audio could not start. \(error.localizedDescription)" }
@@ -294,7 +295,11 @@ final class PlaybackEngine {
         }
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
-            MainActor.assumeIsolated { if reason == .oldDeviceUnavailable, let self, self.isPlaying { self.pause() } }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.graph.outputDelay = AVAudioSession.sharedInstance().outputLatency
+                if reason == .oldDeviceUnavailable, self.isPlaying { self.pause() }
+            }
         }
         // Switching outputs stops the audio engine, so the song is set up again where it was.
         center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph.configurationObject, queue: .main) { [weak self] _ in
