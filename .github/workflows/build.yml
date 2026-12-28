@@ -52,5 +52,6 @@ jobs:
           name: GMusic-ipa
           path: GMusic.ipa
       - name: Draw the lyric letters
+        if: always()
         continue-on-error: true
         run: GMUSIC_DRAW=1 swift test --package-path LyricsKit --filter testLyricLetters

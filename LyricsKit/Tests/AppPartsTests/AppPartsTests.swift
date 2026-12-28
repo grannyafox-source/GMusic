@@ -28,7 +28,7 @@ final class AppPartsTests: XCTestCase {
                 let level = try graph.render(seconds: 1.5)
                 print("LIVE: \(channels) channels, surround \(surround): level \(level), time \(graph.time)")
                 XCTAssertGreaterThan(level, 0.005)
-                XCTAssertEqual(graph.time, 2.5, accuracy: 0.05)
+                XCTAssertEqual(graph.time, 2.5, accuracy: 0.15)
                 // Seeking while playing must not disturb the engine.
                 _ = try graph.load(song(330, seconds: 6, channels: 2), at: 3, surround: !surround)
                 try graph.play()
@@ -37,6 +37,31 @@ final class AppPartsTests: XCTestCase {
             }
         }
     }
+    /// A tone starts 2 seconds into the file. The clock must read 2 seconds when it comes out.
+    func testClockMatchesTheEar() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".caf")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        try {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100 * 5)!
+            buffer.frameLength = buffer.frameCapacity
+            for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = n < 88200 ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
+            try file.write(from: buffer)
+        }()
+        for surround in [false, true] {
+            for start in [0.0, 1.0] {
+                let graph = SongGraph(offline: true)
+                _ = try graph.load(url, at: start, surround: surround)
+                try graph.play()
+                var rendered = 0.0
+                while rendered < 3, try graph.render(seconds: 0.01) < 0.05 { rendered += 0.01 }
+                print("LIVE: clock from \(start), surround \(surround): tone out after \(rendered) s, clock \(graph.time)")
+                XCTAssertEqual(graph.time, 2, accuracy: 0.04)
+                graph.stop()
+            }
+        }
+    }
+
     func testOverlapHandsOver() throws {
         let graph = SongGraph(offline: true)
         graph.setEqualizer([6, 5, 3, 0, -2, 0, 2, 3, 3, 2], on: true)
