@@ -54,7 +54,8 @@ final class SurroundDeck: @unchecked Sendable {
         }
         return generation
     }
-    func play() {
+    func play(offline: Bool = false) {
+        if offline { (nodes + [sub]).forEach { $0.play() }; return }
         // One shared start time keeps the speakers sample-accurate with each other.
         let start = AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.06))
         (nodes + [sub]).forEach { $0.play(at: start) }

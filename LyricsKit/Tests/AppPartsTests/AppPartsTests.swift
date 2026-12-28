@@ -1,0 +1,77 @@
+import AVFoundation
+import SwiftUI
+import XCTest
+import LyricsKit
+
+/// Checks app code that needs Apple frameworks but not an iPhone. The sources are links to the files in App.
+@MainActor
+final class AppPartsTests: XCTestCase {
+    private func song(_ hz: Double, seconds: Double, channels: AVAudioChannelCount) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".caf")
+        let layout = channels == 6 ? AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A)! : AVAudioChannelLayout(layoutTag: channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo)!
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44100, interleaved: false, channelLayout: layout)
+        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(44100 * seconds))!
+        buffer.frameLength = buffer.frameCapacity
+        for c in 0..<Int(channels) { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Float(sin(Double(n) / 44100 * 2 * .pi * hz * (c == 1 ? 1.5 : 1))) * 0.3 } }
+        try file.write(from: buffer)
+        return url
+    }
+
+    func testEverySongLayoutPlays() throws {
+        for channels: AVAudioChannelCount in [1, 2, 6] {
+            for surround in [false, true] {
+                let graph = SongGraph(offline: true)
+                let length = try graph.load(song(440, seconds: 6, channels: channels), at: 1, surround: surround)
+                XCTAssertEqual(length, 6, accuracy: 0.01)
+                try graph.play()
+                let level = try graph.render(seconds: 1.5)
+                print("LIVE: \(channels) channels, surround \(surround): level \(level), time \(graph.time)")
+                XCTAssertGreaterThan(level, 0.005)
+                XCTAssertEqual(graph.time, 2.5, accuracy: 0.25)
+                // Seeking while playing must not disturb the engine.
+                _ = try graph.load(song(330, seconds: 6, channels: 2), at: 3, surround: !surround)
+                try graph.play()
+                XCTAssertGreaterThan(try graph.render(seconds: 1), 0.005)
+                graph.stop()
+            }
+        }
+    }
+    func testOverlapHandsOver() throws {
+        let graph = SongGraph(offline: true)
+        graph.setEqualizer([6, 5, 3, 0, -2, 0, 2, 3, 3, 2], on: true)
+        var handed = 0, ended = 0
+        graph.onHandover = { handed += 1 }; graph.onEnd = { ended += 1 }
+        _ = try graph.load(song(440, seconds: 10, channels: 2), at: 0, surround: false)
+        try graph.play()
+        _ = try graph.render(seconds: 3.6)
+        let plan = MixPlan(outAt: 4, inAt: 1, length: 4, rate: 1.04, isBeatMatched: true)
+        try graph.beginMix(to: song(330, seconds: 20, channels: 2), plan: plan)
+        XCTAssertTrue(graph.isMixing)
+        var quietest: Float = 1
+        for _ in 0..<460 { quietest = min(quietest, try graph.render(seconds: 1.0 / 30)); graph.step() }
+        XCTAssertEqual(handed, 1)
+        XCTAssertFalse(graph.isMixing)
+        XCTAssertGreaterThan(quietest, 0.005, "there must be no gap")
+        // 15.3 seconds after the start of the first render, the new song began at 1.0 about 4.4 seconds in.
+        print("LIVE: overlap ended at \(graph.time), quietest \(quietest), ends \(ended)")
+        XCTAssertEqual(graph.time, 1 + (3.6 + 460.0 / 30 - 4), accuracy: 0.8)
+    }
+
+    func testLyricLetters() throws {
+        let words = [Word([Syllable("Slow", start: 1, end: 1.4), Syllable("ly", start: 1.4, end: 3.4)]), Word([Syllable("now", start: 3.6, end: 4)]), Word([Syllable("home", start: 4, end: 6)])]
+        func line(_ time: Double?, _ look: LyricStyle.Look, _ weight: LyricStyle.Thickness) -> some View {
+            LyricText(words: words, time: time, base: 0.42, size: 44, style: LyricStyle(look: look, thickness: weight), trailing: false).frame(width: 380, alignment: .leading)
+        }
+        let sheet = VStack(alignment: .leading, spacing: 14) {
+            line(nil, .solid, .normal); line(1.3, .solid, .bold); line(2.2, .solid, .bold); line(2.9, .solid, .bold); line(5, .solid, .heavy); line(2.2, .glass, .bold); line(7, .glass, .bold)
+        }.padding(24).background(LinearGradient(colors: [.teal, .brown], startPoint: .top, endPoint: .bottom))
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8]))
+        let text = data.base64EncodedString()
+        var at = text.startIndex
+        while at < text.endIndex { let end = text.index(at, offsetBy: 3000, limitedBy: text.endIndex) ?? text.endIndex; print("SHOT:letters:" + text[at..<end]); at = end }
+    }
+}

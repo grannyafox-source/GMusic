@@ -34,7 +34,12 @@ final class SongGraph {
     /// Called halfway through an overlap, when the new song takes over the screen.
     var onHandover: () -> Void = {}
 
-    init() {
+    private let offline: Bool
+
+    /// `offline` renders to memory instead of a speaker, for tests.
+    init(offline: Bool = false) {
+        self.offline = offline
+        if offline { try? engine.enableManualRenderingMode(.offline, format: AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!, maximumFrameCount: 4096) }
         for deck in decks { [deck.player, deck.speed, deck.tone].forEach(engine.attach) }
         for deck in decks {
             let band = deck.tone.bands[0]
@@ -85,7 +90,7 @@ final class SongGraph {
     func play() throws {
         if !engine.isRunning { engine.prepare(); try engine.start() }
         let fresh = usesSurround ? !surround.nodes[0].isPlaying : !decks[front].player.isPlaying
-        if fresh { if usesSurround { surround.play() } else { decks[front].player.play() } }
+        if fresh { if usesSurround { surround.play(offline: offline) } else { decks[front].player.play() } }
         isRunning = true
     }
     /// Pausing the whole engine keeps every deck exactly where it was.
@@ -115,13 +120,15 @@ final class SongGraph {
 
     /// Lines the next song up. It starts by the audio clock, not by when this code happens to run.
     func beginMix(to url: URL, plan: MixPlan) throws {
-        guard !usesSurround, mix == nil, let hostNow = decks[front].player.lastRenderTime, hostNow.isHostTimeValid else { return }
+        guard !usesSurround, mix == nil, let clock = decks[front].player.lastRenderTime, clock.isHostTimeValid || offline else { return }
         let file = try AVAudioFile(forReading: url)
         guard file.processingFormat.channelCount <= 2 else { return }
         let back = decks[1 - front]
         schedule(file, AVAudioFramePosition(plan.inAt * file.processingFormat.sampleRate), on: back, rate: plan.rate)
         back.player.volume = 0
-        back.player.play(at: AVAudioTime(hostTime: hostNow.hostTime + AVAudioTime.hostTime(forSeconds: max(0.05, plan.outAt - time))))
+        let wait = max(0.05, plan.outAt - time)
+        back.player.play(at: offline ? AVAudioTime(sampleTime: clock.sampleTime + AVAudioFramePosition(wait * clock.sampleRate), atRate: clock.sampleRate)
+                         : AVAudioTime(hostTime: clock.hostTime + AVAudioTime.hostTime(forSeconds: wait)))
         mix = Mix(plan: plan, began: plan.outAt)
     }
 
@@ -145,6 +152,21 @@ final class SongGraph {
         mix = now
         if since >= now.plan.length { old.token += 1; old.player.stop() }
         if since >= now.plan.length + MixPlan.tempoRelease { mix = nil; clear(old); new.speed.rate = 1; new.tone.bands[0].gain = 0; new.player.volume = 1 }
+    }
+
+    /// Offline only: renders and returns the loudness.
+    func render(seconds: Double) throws -> Float {
+        guard offline, let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096) else { return 0 }
+        var left = Int(seconds * 44100), sum: Float = 0, count: Float = 1
+        while left > 0 {
+            _ = try engine.renderOffline(AVAudioFrameCount(min(left, 1024)), to: buffer)
+            if buffer.frameLength == 0 { break }
+            for n in 0..<Int(buffer.frameLength) { let v = buffer.floatChannelData![0][n]; sum += v * v; count += 1 }
+            left -= Int(buffer.frameLength)
+            // Lets the surround deck refill its queue.
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        return (sum / count).squareRoot()
     }
 
     /// Seeking or skipping during an overlap ends it at once.
