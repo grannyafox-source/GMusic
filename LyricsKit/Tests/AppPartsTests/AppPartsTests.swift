@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 import XCTest
-import LyricsKit
+@testable import LyricsKit
 
 /// Checks app code that needs Apple frameworks but not an iPhone. The sources are links to the files in App.
 @MainActor
