@@ -27,8 +27,7 @@ public struct Syllable: Codable, Hashable, Sendable {
         let length = max(0.05, (end ?? start) - start)
         return min(1, max(0, (time - start) / length))
     }
-    /// Long notes get the glow treatment.
-    public var isHeld: Bool { (end ?? 0) - (start ?? 0) >= 1 }
+    public var length: Double { max(0, (end ?? 0) - (start ?? 0)) }
 }
 
 public struct Word: Codable, Hashable, Sendable {
@@ -61,8 +60,11 @@ public struct LyricsDocument: Codable, Hashable, Sendable {
     public var lines: [LyricLine]
     public var language: String?
     public var title: String?
-    public init(lines: [LyricLine], language: String? = nil, title: String? = nil) {
-        self.lines = lines; self.language = language; self.title = title
+    public var songwriters: [String]?
+    /// Who made this file, when the file says so.
+    public var maker: String?
+    public init(lines: [LyricLine], language: String? = nil, title: String? = nil, songwriters: [String]? = nil, maker: String? = nil) {
+        self.lines = lines; self.language = language; self.title = title; self.songwriters = songwriters; self.maker = maker
     }
 
     public var level: SyncLevel {

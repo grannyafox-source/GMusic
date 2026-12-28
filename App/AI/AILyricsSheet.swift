@@ -10,6 +10,7 @@ struct AILyricsSheet: View {
     var openInStudio: ((LyricsDocument) -> Void)?
     @State private var task = LyricsAI.Job.write
     @State private var language = ""
+    @AppStorage("ai.words") private var mine = ""
     @State private var confirmReplace = false
 
     init(openInStudio: ((LyricsDocument) -> Void)? = nil) { self.openInStudio = openInStudio }
@@ -30,10 +31,18 @@ struct AILyricsSheet: View {
                         Picker("What to do", selection: $task) {
                             Text("Write the lyrics").tag(LyricsAI.Job.write)
                             Text("Time the current lyrics").tag(LyricsAI.Job.time)
+                            Text("Use lyrics I type or paste").tag(LyricsAI.Job.mine)
                         }.pickerStyle(.inline).labelsHidden()
                     } footer: {
-                        Text(task == .write ? "Listens to the song and writes down what it hears. Expect mistakes in fast, layered or screamed vocals."
+                        Text(task != .time && task != .write ? "Type the words, one line per row. The AI finds when each one is sung. Start a row with > for the second singer."
+                             : task == .write ? "Listens to the song and writes down what it hears. Expect mistakes in fast, layered or screamed vocals."
                              : "Keeps the words you have and adds timing to each word and syllable. More accurate when the words are already right.")
+                    }
+                    if task == .mine {
+                        Section("Your lyrics") {
+                            TextEditor(text: $mine).frame(minHeight: 180).accessibilityLabel("Your lyrics")
+                            if mine.isEmpty, let current = lyrics.current { Button("Start from the current lyrics") { mine = current.document.lines.map { ($0.isSecondVoice ? "> " : "") + $0.text }.joined(separator: "\n") } }
+                        }
                     }
                     Section {
                         Picker("Quality", selection: $ai.model) {
@@ -65,8 +74,8 @@ struct AILyricsSheet: View {
             if task == .time, lyrics.current == nil { Text("This song has no lyrics to time yet. Import some, or choose Write the lyrics.").foregroundStyle(.secondary) }
             Button("Start", systemImage: "sparkles") {
                 guard let track = player.track else { return }
-                ai.start(task, track: track, words: lyrics.current?.document, language: language.isEmpty ? nil : language)
-            }.disabled(task == .time && lyrics.current == nil)
+                ai.start(task, track: track, words: task == .mine ? SyncSession(text: mine).document : lyrics.current?.document, language: language.isEmpty ? nil : language)
+            }.disabled((task == .time && lyrics.current == nil) || (task == .mine && mine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
     }
     @ViewBuilder private func working(_ text: String, _ part: Double?) -> some View {
@@ -90,7 +99,7 @@ struct AILyricsSheet: View {
             Button("Start again", systemImage: "arrow.counterclockwise") { ai.reset() }
         }
     }
-    private func use(_ draft: LyricsDocument) { lyrics.use(draft, name: "AI draft (unverified)"); ai.reset(); dismiss() }
+    private func use(_ draft: LyricsDocument) { lyrics.use(draft, name: task == .mine ? "Your words, timed by AI" : "AI draft (unverified)"); mine = ""; ai.reset(); dismiss() }
 }
 
 struct AIModelSection: View {

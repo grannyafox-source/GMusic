@@ -12,10 +12,21 @@ public struct LyricsResult: Identifiable, Codable, Hashable, Sendable {
     public var match: Double
     public var attribution: String?
     public var isVerified: Bool
-    public init(id: String, providerID: String, providerName: String, document: LyricsDocument, match: Double, attribution: String? = nil, isVerified: Bool = false) {
+    /// The person who timed or submitted these lyrics.
+    public var submitter: Credit?
+    /// The lyrics' own page at the source.
+    public var page: URL?
+    public init(id: String, providerID: String, providerName: String, document: LyricsDocument, match: Double, attribution: String? = nil, isVerified: Bool = false, submitter: Credit? = nil, page: URL? = nil) {
         self.id = id; self.providerID = providerID; self.providerName = providerName; self.document = document
         self.match = match; self.attribution = attribution; self.isVerified = isVerified
+        self.submitter = submitter; self.page = page
     }
+}
+
+public struct Credit: Codable, Hashable, Sendable {
+    public var name: String
+    public var url: URL?
+    public init(name: String, url: URL? = nil) { self.name = name; self.url = url }
 }
 
 /// Every lyric source is one type that conforms to this.
@@ -73,7 +84,10 @@ public struct UnisonProvider: LyricsProvider {
     public let id = "unison", name = "Better Lyrics Unison"
     public init() {}
     private struct Envelope: Decodable { var success: Bool; var data: Entry? }
-    private struct Entry: Decodable { var id: LossyString; var song: String?; var artist: String?; var lyrics: String; var confidence: String? }
+    private struct Entry: Decodable {
+        struct Submitter: Decodable { var displayName: String?; var keyId: String? }
+        var id: LossyString; var song: String?; var artist: String?; var lyrics: String; var videoId: String?; var submitter: Submitter?
+    }
     public func lyrics(for track: TrackIdentity) async throws -> [LyricsResult] {
         let query: [String: String?] = ["v": track.youtubeID, "isrc": track.isrc, "song": track.title, "artist": track.artist,
                                         "album": track.album, "duration": track.duration.map { String(Int($0.rounded())) }]
@@ -82,7 +96,10 @@ public struct UnisonProvider: LyricsProvider {
         let found = TrackIdentity(title: entry.song ?? "", artist: entry.artist ?? "")
         return [LyricsResult(id: "unison-\(entry.id.value)", providerID: id, providerName: name,
                              document: try LyricsImporter.parse(entry.lyrics), match: TrackMatcher.score(track, found),
-                             attribution: "Lyrics from Unison (https://unison.boidu.dev)")]
+                             attribution: "Lyrics from Unison",
+                             submitter: entry.submitter.flatMap { person in person.displayName.map { name in
+                                 Credit(name: name, url: person.keyId.flatMap { URL(string: "https://unison.betterlyrics.org/curator/\($0)") }) } },
+                             page: URL(string: entry.videoId.map { "https://unison.betterlyrics.org/song/\($0)" } ?? "https://unison.betterlyrics.org"))]
     }
 }
 
@@ -143,15 +160,14 @@ public struct UnavailableSource: Identifiable, Sendable {
     public let name: String
     public let reason: String
     public static let all: [UnavailableSource] = [
-        .init(name: "Spotify", reason: "No official lyrics API. The tool that was suggested signs in with your private Spotify cookie."),
+        .init(name: "Spotify", reason: "No official lyrics API. Tools that read them sign in with your private Spotify cookie."),
         .init(name: "Apple Music", reason: "Apple's API gives apps no access to lyric text."),
         .init(name: "YouTube Music", reason: "No official lyrics API."),
         .init(name: "SimpMusic Lyrics", reason: "Its server only answers SimpMusic's own apps. Needs the project's permission."),
-        .init(name: "Paxsenix", reason: "Needs the maintainer to approve this app, and has no published terms."),
         .init(name: "LyricsPlus", reason: "Relays other services' lyrics. Terms still to be confirmed."),
-        .init(name: "Spicy Lyrics", reason: "No public API found. Import its TTML files instead."),
+        .init(name: "Spicy Lyrics", reason: "No public API found. Import its TTML files and add the maker's name under Lyrics sources."),
         .init(name: "QQ Music", reason: "No public API. Some of its timings reach you through Better Lyrics."),
         .init(name: "LyricFind", reason: "Needs a commercial contract."),
-        .init(name: "Genius", reason: "The official API links to lyrics but does not include the text."),
+        .init(name: "Genius lyrics", reason: "Genius's API has meanings and credits, which GMusic shows, but not the lyric text. The song page opens in the app instead."),
     ]
 }

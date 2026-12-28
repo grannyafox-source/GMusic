@@ -18,8 +18,9 @@ struct NowPlayingView: View {
     @State private var sheet: Sheet?
     @State private var picking = Pick.lyrics
     @State private var importing = false
+    @State private var held: LyricLine?
 
-    enum Sheet: Identifiable { case sources, ai; var id: Self { self } }
+    enum Sheet: Identifiable { case sources, ai, sound, song, artwork, upscale; var id: Self { self } }
     enum Pick { case lyrics, video, loop }
 
     var body: some View {
@@ -38,8 +39,13 @@ struct NowPlayingView: View {
             switch which {
             case .sources: LyricsSourcesSheet()
             case .ai: AILyricsSheet()
+            case .sound: SoundView()
+            case .song: if let track = player.track { NavigationStack { SongDetailView(track: track).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { sheet = nil } } } } }
+            case .artwork: if let track = player.track { ArtworkSheet(track: track) }
+            case .upscale: if let track = player.track { UpscaleSheet(track: track) }
             }
         }
+        .sheet(item: $held) { line in LineSheet(line: line, notes: lyrics.notes[line.id] ?? []) }
         .fileImporter(isPresented: $importing, allowedContentTypes: picking == .lyrics ? [.item] : [.movie]) { result in
             if case .success(let url) = result { take(url, as: picking) }
         }
@@ -127,8 +133,8 @@ struct NowPlayingView: View {
         if !showsLyrics {
             Spacer()
         } else if let result = lyrics.current {
-            LyricsView(document: result.document, footer: "\(result.attribution ?? "Lyrics from \(result.providerName)"). \(result.document.level.label).",
-                       offset: lyrics.offset, fontSize: size, anchor: anchor, time: { player.currentTime }, isPlaying: player.isPlaying) { time in
+            LyricsView(document: result.document, credits: lyrics.credits, offset: lyrics.offset, fontSize: size, anchor: anchor, noted: Set(lyrics.notes.keys),
+                       time: { player.currentTime }, isPlaying: player.isPlaying, hold: { held = $0 }) { time in
                 player.seek(to: time)
                 if !player.isPlaying { player.resume() }
             }.id(result.id)
@@ -148,12 +154,18 @@ struct NowPlayingView: View {
 
     private var menu: some View {
         Menu {
-            Button("Lyrics sources and timing", systemImage: "quote.bubble") { sheet = .sources }
+            Button("About this song", systemImage: "info.circle") { sheet = .song }
+            Button("Sound and transitions", systemImage: "slider.vertical.3") { sheet = .sound }
+            Button("Lyrics sources, look and timing", systemImage: "quote.bubble") { sheet = .sources }
             Button("Import lyrics file", systemImage: "doc.badge.plus") { choose(.lyrics) }
             Button("AI lyrics", systemImage: "sparkles") { sheet = .ai }
             if player.track?.origin == .localFile {
-                Button("Choose music video", systemImage: "film") { choose(.video) }
-                Button("Choose animated art", systemImage: "square.stack") { choose(.loop) }
+                Menu("Video and artwork", systemImage: "film") {
+                    Button("Choose music video") { choose(.video) }
+                    if player.track?.videoFile != nil { Button("Upscale music video") { sheet = .upscale } }
+                    Button("Choose animated art") { choose(.loop) }
+                    Button("Create animated art") { sheet = .artwork }
+                }
             }
             if player.backdrop == .synced {
                 Toggle("Video's own sound", systemImage: "speaker.wave.2", isOn: Binding(get: { player.usesVideoSound }, set: { player.setVideoSound($0) }))
@@ -167,6 +179,8 @@ struct NowPlayingView: View {
     private var controls: some View {
         VStack(spacing: 6) {
             Scrubber()
+            if player.loop != nil { status("Looping a section. Tap the loop button to stop.") }
+            else if player.loopStart != nil { status("Loop start set. Tap the loop button again at the end.") }
             HStack {
                 Spacer()
                 transport("backward.fill", "Previous", size: 30) { player.skip(-1) }
@@ -180,6 +194,12 @@ struct NowPlayingView: View {
                 Spacer()
                 toggle("quote.bubble.fill", "Show lyrics", $showsLyrics)
                 Spacer()
+                icon("shuffle", "Shuffle", player.isShuffled) { player.toggleShuffle() }
+                Spacer()
+                icon(player.repeats == .one ? "repeat.1" : "repeat", player.repeats == .off ? "Repeat off" : player.repeats == .all ? "Repeat all" : "Repeat one song", player.repeats != .off) { player.cycleRepeat() }
+                Spacer()
+                icon("point.forward.to.point.capsulepath", player.loop != nil ? "Stop looping" : player.loopStart != nil ? "Set loop end" : "Set loop start", player.loop != nil || player.loopStart != nil) { player.markLoop() }
+                Spacer()
                 RoutePicker().frame(width: 44, height: 44)
                 Spacer()
                 toggle("film.fill", "Music video background", $showsVideo).disabled(player.backdrop != .synced)
@@ -192,9 +212,16 @@ struct NowPlayingView: View {
         Button(action: action) { Image(systemName: symbol).font(.system(size: size)).contentTransition(.symbolEffect(.replace)).frame(width: 70, height: 62) }
             .buttonStyle(.plain).accessibilityLabel(label)
     }
+    private func status(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.white.opacity(0.8)) }
+    private func icon(_ symbol: String, _ label: String, _ isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 42, height: 42).opacity(isOn ? 1 : 0.65)
+                .background(isOn ? AnyShapeStyle(.white.opacity(0.25)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 12))
+        }.buttonStyle(.plain).accessibilityLabel(label)
+    }
     private func toggle(_ symbol: String, _ label: String, _ value: Binding<Bool>) -> some View {
         Button { withAnimation { value.wrappedValue.toggle() } } label: {
-            Image(systemName: symbol).font(.title3).frame(width: 48, height: 42)
+            Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 42, height: 42)
                 .background(value.wrappedValue ? AnyShapeStyle(.white.opacity(0.25)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 12))
         }.buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(value.wrappedValue ? .isSelected : [])
     }
@@ -247,7 +274,13 @@ struct LyricsSourcesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("lyrics.translation") private var translation = false
     @AppStorage("lyrics.blur") private var blur = true
-    @AppStorage("lyrics.glow") private var glow = true
+    @AppStorage("lyrics.look") private var look = LyricStyle.Look.solid
+    @AppStorage("lyrics.thickness") private var thickness = LyricStyle.Thickness.bold
+    @AppStorage("lyrics.scale") private var scale = 1.0
+    @AppStorage("lyrics.wave") private var wave = 1.0
+    @AppStorage("lyrics.glowAmount") private var glow = 1.0
+    @AppStorage("lyrics.lift") private var lift = 1.0
+    @State private var maker = ""
     @AppStorage("player.dim") private var dim = 0.5
     @AppStorage("player.tallArt") private var tallArt = false
 
@@ -275,6 +308,12 @@ struct LyricsSourcesSheet: View {
                         Label("\(id): \(why)", systemImage: "exclamationmark.triangle").font(.caption)
                     }
                 }
+                if lyrics.current?.providerID == "imported" {
+                    Section {
+                        TextField("Name of the person who timed these", text: $maker).onSubmit { lyrics.setMaker(maker) }
+                    } header: { Text("Credit") } footer: { Text("Spicy Lyrics files don't carry their maker's name. Add it here and it is shown under the lyrics and kept in exports.") }
+                    .onAppear { maker = lyrics.current?.document.maker ?? "" }
+                }
                 if let result = lyrics.current {
                     Section("Export") {
                         ShareLink("TTML", item: LyricsFile(text: TTMLWriter.write(result.document), name: "lyrics.ttml"), preview: SharePreview("Lyrics as TTML"))
@@ -287,7 +326,12 @@ struct LyricsSourcesSheet: View {
                 Section("Display") {
                     Toggle("Translation", isOn: $translation)
                     Toggle("Blur distant lines", isOn: $blur)
-                    Toggle("Lift and glow", isOn: $glow)
+                    Picker("Look", selection: $look) { ForEach(LyricStyle.Look.allCases) { Text($0.rawValue).tag($0) } }
+                    Picker("Font", selection: $thickness) { ForEach(LyricStyle.Thickness.allCases) { Text($0.rawValue).tag($0) } }
+                    LabeledContent("Text size") { Slider(value: $scale, in: 0.7...1.4) }
+                    LabeledContent("Letter wave") { Slider(value: $wave, in: 0...2) }
+                    LabeledContent("Glow") { Slider(value: $glow, in: 0...2) }
+                    LabeledContent("Lift") { Slider(value: $lift, in: 0...3) }
                     Toggle("Tall animated art in landscape", isOn: $tallArt)
                     LabeledContent("Video dimming") { Slider(value: $dim, in: 0...0.8) }
                 }

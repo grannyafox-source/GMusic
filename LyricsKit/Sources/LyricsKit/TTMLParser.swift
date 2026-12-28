@@ -48,7 +48,11 @@ public enum TTMLParser {
             lines = lines.filter { $0.start != nil }.sorted { $0.start! < $1.start! }
         }
         for i in lines.indices { lines[i].id = i }
-        return LyricsDocument(lines: lines, language: root["lang"], title: root.all("title").first?.trimmedText)
+        let writers = root.all("songwriter").map(\.trimmedText).filter { !$0.isEmpty }
+        // Community editors keep the author in a meta element or in the TTML description.
+        let maker = root.all("meta").first { ["ttmlauthorgithublogin", "ttmlauthor", "maker", "author"].contains(($0["key"] ?? "").lowercased()) }?["value"]
+        return LyricsDocument(lines: lines, language: root["lang"], title: root.all("title").first?.trimmedText,
+                              songwriters: writers.isEmpty ? nil : writers, maker: maker)
     }
 }
 

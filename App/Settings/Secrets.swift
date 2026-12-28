@@ -4,7 +4,7 @@ import SwiftUI
 
 /// API keys the user typed in, kept in the Keychain.
 enum Secrets: String {
-    case youtube, musixmatch, betterLyrics
+    case youtube, musixmatch, betterLyrics, genius, paxsenix, fal, spotify
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "GMusic API keys", kSecAttrAccount as String: rawValue]

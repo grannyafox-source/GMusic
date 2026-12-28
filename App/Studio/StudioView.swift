@@ -47,7 +47,7 @@ struct StudioView: View {
                     Label("Play a song from your library to time against it.", systemImage: "music.note").font(.subheadline).padding()
                 }
                 if previewing {
-                    LyricsView(document: session.document, footer: "Preview", offset: 0, fontSize: 30, time: { player.currentTime },
+                    LyricsView(document: session.document, offset: 0, fontSize: 30, time: { player.currentTime },
                                isPlaying: player.isPlaying) { player.seek(to: $0) }
                         .foregroundStyle(.white).background(Color(red: 0.08, green: 0.2, blue: 0.26))
                 } else { timeline(session) }

@@ -8,7 +8,11 @@ import LyricsKit
 /// speech model is downloaded, once.
 @MainActor @Observable
 final class LyricsAI {
-    enum Job: String, CaseIterable, Identifiable { case write, time; var id: Self { self } }
+    enum Job: String, CaseIterable, Identifiable { case write, time, mine; var id: Self { self } }
+    /// Progress through a playlist.
+    struct Batch { var total: Int; var done = 0; var made = 0; var skipped = 0; var failed: [String] = []; var current = ""; var isFinished = false
+        var summary: String { "\(done) of \(total). \(made) made, \(skipped) already had good lyrics" + (failed.isEmpty ? "." : ", \(failed.count) failed: \(failed.prefix(3).joined(separator: ", ")).") }
+    }
     enum Phase: Equatable { case idle, downloading(Double), loading, listening(Double), done, failed(String) }
     enum Model: String, CaseIterable, Identifiable {
         case fast = "openai_whisper-base"
@@ -20,6 +24,7 @@ final class LyricsAI {
     private(set) var phase = Phase.idle
     private(set) var draft: LyricsDocument?
     private(set) var songID: UUID?
+    private(set) var batch: Batch?
     var model: Model = LyricsAI.savedModel() { didSet { UserDefaults.standard.set(model.rawValue, forKey: "ai.model"); if model != oldValue { kit = nil } } }
 
     @ObservationIgnored private var kit: WhisperKit?
@@ -43,22 +48,7 @@ final class LyricsAI {
             UIApplication.shared.isIdleTimerDisabled = true
             defer { UIApplication.shared.isIdleTimerDisabled = false }
             do {
-                let kit = try await prepare()
-                try Task.checkCancellation()
-                phase = .listening(0)
-                let watcher = Task {
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        if case .listening = phase { phase = .listening(min(1, kit.progress.fractionCompleted)) }
-                    }
-                }
-                defer { watcher.cancel() }
-                let options = DecodingOptions(task: .transcribe, language: language, detectLanguage: language == nil, skipSpecialTokens: true, wordTimestamps: true)
-                let results = try await kit.transcribe(audioPath: file.path, decodeOptions: options) { _ in Task.isCancelled ? false : nil }
-                try Task.checkCancellation()
-                let heard = results.flatMap(\.allWords).map { HeardWord($0.word, Double($0.start), Double($0.end)) }
-                draft = task == .time && words != nil ? try AIAlignment.align(words!, to: heard)
-                    : try AIAlignment.draft(from: heard, language: results.first?.language)
+                draft = try await make(from: file, words: task == .write ? nil : words, language: language)
                 phase = .done
             } catch is CancellationError {
                 phase = .idle
@@ -67,6 +57,55 @@ final class LyricsAI {
             }
         }
     }
+
+    /// Listens, then either keeps the given words or writes its own, and holds each note for as long as it is sung.
+    private func make(from file: URL, words: LyricsDocument?, language: String?) async throws -> LyricsDocument {
+        let kit = try await prepare()
+        try Task.checkCancellation()
+        phase = .listening(0)
+        let watcher = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                if case .listening = phase { phase = .listening(min(1, kit.progress.fractionCompleted)) }
+            }
+        }
+        defer { watcher.cancel() }
+        let options = DecodingOptions(task: .transcribe, language: language, detectLanguage: language == nil, skipSpecialTokens: true, wordTimestamps: true)
+        let results = try await kit.transcribe(audioPath: file.path, decodeOptions: options) { _ in Task.isCancelled ? false : nil }
+        try Task.checkCancellation()
+        let heard = results.flatMap(\.allWords).map { HeardWord($0.word, Double($0.start), Double($0.end)) }
+        let made = try words.map { try AIAlignment.align($0, to: heard) } ?? AIAlignment.draft(from: heard, language: results.first?.language)
+        let voice = try? await Task.detached { try VoiceEnvelope(samples: SongSamples.mono(file, rate: 16000), sampleRate: 16000) }.value
+        return AIAlignment.sustain(made, voice: voice, songLength: voice.map { Double($0.levels.count) / VoiceEnvelope.rate })
+    }
+
+    // MARK: Whole playlists
+
+    /// Songs that already have word timing are left alone. Known words are timed; only songs with no lyrics anywhere are written from scratch.
+    func startBatch(_ tracks: [Track], lyrics: LyricsController) {
+        let songs = tracks.filter { $0.audioFile != nil }
+        guard !isWorking, !songs.isEmpty else { return }
+        batch = Batch(total: songs.count)
+        job = Task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = false; phase = .idle; batch?.isFinished = true }
+            for track in songs {
+                guard !Task.isCancelled, let file = MediaFolder.file(track.audioFile) else { break }
+                batch?.current = track.title
+                var known = LyricsController.saved(for: track.lyricsKey)
+                if known == nil { known = await lyrics.lookUp(track).results.first }
+                if let known, known.document.level >= .word { batch?.skipped += 1; batch?.done += 1; continue }
+                do {
+                    let made = try await make(from: file, words: known?.document, language: nil)
+                    try lyrics.store(made, name: "AI draft (unverified)", for: track)
+                    batch?.made += 1
+                } catch is CancellationError { break }
+                catch { batch?.failed.append(track.title) }
+                batch?.done += 1
+            }
+        }
+    }
+    func endBatch() { if batch?.isFinished == false { job?.cancel() }; batch = nil }
 
     func cancel() { job?.cancel(); phase = .idle }
     func reset() { if !isWorking { phase = .idle; draft = nil } }

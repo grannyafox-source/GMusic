@@ -12,6 +12,8 @@ public enum TTMLWriter {
         if let title = document.title { out += "<ttm:title>\(escape(title))</ttm:title>" }
         // v1 is always declared first so that a reader can tell the second voice apart.
         for agent in agents.contains("v2") ? ["v1", "v2"] : agents { out += "<ttm:agent type=\"person\" xml:id=\"\(agent)\"/>" }
+        if let writers = document.songwriters { out += "<songwriters>" + writers.map { "<songwriter>\(escape($0))</songwriter>" }.joined() + "</songwriters>" }
+        if let maker = document.maker { out += "<meta key=\"ttmlAuthor\" value=\"\(escape(maker))\"/>" }
         out += "</metadata></head>\n<body><div>\n"
         for line in document.lines {
             out += "<p\(times(line.start, line.end)) ttm:agent=\"\(line.isSecondVoice ? "v2" : "v1")\" itunes:key=\"L\(line.id + 1)\">"

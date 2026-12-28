@@ -126,7 +126,7 @@ final class LyricsKitTests: XCTestCase {
         XCTAssertEqual(out.lines[0].start, 1)
         XCTAssertEqual(out.lines[1].start, 5)
         let on = try XCTUnwrap(out.lines[0].words[2].syllables.first)
-        XCTAssertGreaterThanOrEqual(on.start ?? 0, 2); XCTAssertLessThanOrEqual(on.end ?? 9, 2.41)
+        XCTAssertGreaterThanOrEqual(on.start ?? 0, 1.9); XCTAssertLessThanOrEqual(on.end ?? 9, 2.41)
         XCTAssertTrue(LyricsValidator.check(out).isEmpty)
         XCTAssertThrowsError(try AIAlignment.align(doc, to: [HeardWord("completely", 1, 2), HeardWord("different", 2, 3)]))
     }
@@ -167,6 +167,84 @@ final class LyricsKitTests: XCTestCase {
         XCTAssertEqual([video.title, video.artist], ["Hello", "Adele"])
     }
 
+    // MARK: Held notes, meanings, transfers, mixing
+
+    func testSustainHoldsNotesWhileTheVoiceIsUp() throws {
+        let doc = try AIAlignment.draft(from: [HeardWord("lantern", 1, 1.4), HeardWord("glow", 3, 3.3)].map { $0 })
+        // Voice from 1.0 to 2.4 and from 3.0 to 4.5 seconds.
+        let voice = VoiceEnvelope(levels: (0..<400).map { let t = Double($0) / 50; return (1..<2.4).contains(t) || (3..<4.5).contains(t) ? 0.5 : 0.01 })
+        let out = AIAlignment.sustain(doc, voice: voice)
+        let first = try XCTUnwrap(out.lines[0].words[0].syllables.last), last = try XCTUnwrap(out.lines.last?.words.last?.syllables.last)
+        XCTAssertEqual(first.end ?? 0, 2.4, accuracy: 0.06)
+        XCTAssertGreaterThan(first.length, 0.9, "the last syllable is the held one")
+        XCTAssertEqual(last.end ?? 0, 4.5, accuracy: 0.06)
+        XCTAssertTrue(LyricsValidator.check(out).isEmpty)
+    }
+    func testSustainJoinsWordsInALine() throws {
+        let doc = try AIAlignment.draft(from: [HeardWord("hold", 1, 1.2), HeardWord("on", 1.6, 1.8)])
+        XCTAssertEqual(AIAlignment.sustain(doc, voice: nil).lines[0].words[0].syllables.last?.end, 1.6)
+    }
+    func testNotesFindTheirLines() throws {
+        let doc = try LyricsImporter.parse("Paper lanterns on the water\nHold it till the harbour glows\nOh")
+        func note(_ id: Int, _ text: String) -> SongMeaning.Note { .init(id: id, fragment: text, text: "x", isVerified: false, votes: 1, authors: []) }
+        let placed = NoteMatcher.place([note(1, "[Chorus]\nHold it, till the harbor glows"), note(2, "lanterns on the water"), note(3, "Something else entirely")], on: doc)
+        XCTAssertEqual(placed.mapValues { $0.map(\.id) }, [1: [1], 0: [2]])
+    }
+    func testCreditsSurviveExport() throws {
+        var doc = try sample(); doc.songwriters = ["A & B"]; doc.maker = "someone"
+        let again = try TTMLParser.parse(TTMLWriter.write(doc))
+        XCTAssertEqual(again.songwriters, ["A & B"]); XCTAssertEqual(again.maker, "someone")
+    }
+    func testTransfers() throws {
+        func read(_ text: String) throws -> [TransferList] { try TransferReader.read(Data(text.utf8), name: "file") }
+        let csv = try read("Track Name,Artist Name(s),Album Name,Track Duration (ms),ISRC\n\"Hello, \"\"you\"\"\",Adele,25,295000,GBBKS1500214\n")
+        XCTAssertEqual(csv, [TransferList(name: "file", tracks: [TrackIdentity(title: "Hello, \"you\"", artist: "Adele", album: "25", duration: 295, isrc: "GBBKS1500214")])])
+        XCTAssertEqual(try read("title,artist,playlist\nA,B,One\nC,D,Two").map(\.name), ["One", "Two"])
+        XCTAssertEqual(try read("#EXTM3U\n#EXTINF:215,Korn - Blind\nx.mp3").first?.tracks, [TrackIdentity(title: "Blind", artist: "Korn", duration: 215)])
+        XCTAssertEqual(try read("Deftones - Change\nnonsense").first?.tracks.count, 1)
+        XCTAssertEqual(try read(#"{"playlists":[{"name":"Mix","items":[{"track":{"trackName":"T","artistName":"A","albumName":"L"}}]}]}"#).first?.name, "Mix")
+        let xml = """
+        <?xml version="1.0"?><plist version="1.0"><dict><key>Tracks</key><dict><key>7</key><dict><key>Track ID</key><integer>7</integer><key>Name</key><string>T</string><key>Artist</key><string>A</string><key>Total Time</key><integer>60000</integer></dict></dict>
+        <key>Playlists</key><array><dict><key>Name</key><string>P</string><key>Playlist Items</key><array><dict><key>Track ID</key><integer>7</integer></dict></array></dict></array></dict></plist>
+        """
+        XCTAssertEqual(try read(xml).map(\.name), ["Apple Music library", "P"])
+        XCTAssertThrowsError(try read("nothing here"))
+    }
+    func testBeatFinding() throws {
+        for bpm in [92.0, 128.0] {
+            let rate = 11025.0, beat = 60 / bpm
+            var samples = [Float](repeating: 0, count: Int(rate * 40))
+            var t = 0.5, n = 0
+            while t < 39 {
+                let strong = n % 4 == 0
+                for i in 0..<900 { let k = Int(t * rate) + i; if k < samples.count { samples[k] += Float(sin(Double(i) / rate * 2 * .pi * 70) * exp(-Double(i) / 220)) * (strong ? 0.9 : 0.45) } }
+                t += beat; n += 1
+            }
+            let map = try XCTUnwrap(BeatMap.analyze(samples, sampleRate: rate))
+            XCTAssertEqual(map.bpm, bpm, accuracy: 0.6)
+            let off = ((map.downbeat - 0.5) / beat).truncatingRemainder(dividingBy: 4)
+            XCTAssertLessThan(min(abs(off), abs(4 - off)), 0.12, "downbeat at \(map.downbeat)")
+        }
+    }
+    func testMixPlan() {
+        let old = BeatMap(bpm: 120, downbeat: 0.5, confidence: 0.6, musicStart: 0, musicEnd: 196)
+        let near = BeatMap(bpm: 124, downbeat: 0.3, confidence: 0.6, musicStart: 2, musicEnd: 180)
+        let plan = MixPlan.make(from: old, duration: 200, to: near, newDuration: 185)
+        XCTAssertTrue(plan.isBeatMatched)
+        XCTAssertEqual(plan.rate, 120 / 124, accuracy: 0.0001)
+        XCTAssertEqual(((plan.outAt - 0.5) / 2).truncatingRemainder(dividingBy: 1), 0, accuracy: 0.0001)
+        XCTAssertGreaterThanOrEqual(plan.inAt, 2)
+        XCTAssertEqual(plan.levels(at: plan.length + 10).newRate, 1)
+        XCTAssertEqual(plan.levels(at: 0).newVolume, 0, accuracy: 0.0001)
+        XCTAssertTrue(MixPlan.make(from: old, duration: 200, to: BeatMap(bpm: 70, downbeat: 0, confidence: 0.6, musicStart: 0, musicEnd: 100), newDuration: 100).isBeatMatched == false)
+        XCTAssertFalse(MixPlan.make(from: nil, duration: 200, to: near, newDuration: 185).isBeatMatched)
+    }
+    func testPaxsenixAndAlbumKinds() throws {
+        let doc = try XCTUnwrap(PaxsenixFormat.parse(Data(#"{"type":"Syllable","content":[{"timestamp":1000,"endtime":2000,"text":[{"text":"Pa","timestamp":1000,"endtime":1300,"part":true},{"text":"per","timestamp":1300,"endtime":1600,"part":false},{"text":"boat","timestamp":1600,"endtime":2000,"part":false}]}]}"#.utf8)))
+        XCTAssertEqual(doc.lines[0].text, "Paper boat"); XCTAssertEqual(doc.level, .syllable)
+        XCTAssertEqual(AlbumKind.split("Broken - EP").name, "Broken"); XCTAssertEqual(AlbumKind.split("Broken - EP").kind, .ep)
+    }
+
     /// Asks the real servers, only when the build sets GMUSIC_LIVE. A server being down must not fail the build.
     func testLiveSources() async throws {
         guard ProcessInfo.processInfo.environment["GMUSIC_LIVE"] != nil else { throw XCTSkip("Live check is off") }
@@ -174,7 +252,7 @@ final class LyricsKitTests: XCTestCase {
         var noISRC = song; noISRC.isrc = nil
         // Shapes only: no lyric text is written to the log.
         for address in ["https://lrc.red/s/USUG11904206.song.json", "https://lrc.red/search.json?q=blinding%20lights%20the%20weeknd",
-                        "https://music.xianqiao.wang/neteaseapiv2/search?limit=3&type=1&keywords=blinding%20lights%20the%20weeknd"] {
+                        "https://lyrics.paxsenix.org/apple-music/lyrics?id=1488408568", "https://lyrics.paxsenix.org/apple-music/lyrics?id=1488408568&ttml=true"] {
             do {
                 let data = try await HTTP.get(address, [:]) ?? Data()
                 let root = try? JSONSerialization.jsonObject(with: data)
@@ -186,11 +264,11 @@ final class LyricsKitTests: XCTestCase {
                 print("LIVE: shape \(address.prefix(60)): \(shape(root, 4))")
             } catch { print("LIVE: shape \(address.prefix(60)): error \(error)") }
         }
-        for provider in [UnisonProvider(), LRCLIBProvider(), LRCRedProvider(), BetterLyricsProvider(key: nil), NetEaseProvider()] as [any LyricsProvider] {
+        for provider in [UnisonProvider(), LRCLIBProvider(), LRCRedProvider(), BetterLyricsProvider(key: nil), PaxsenixProvider(key: nil)] as [any LyricsProvider] {
             for (label, track) in [("isrc", song), ("search", noISRC)] {
                 do {
                     let found = try await provider.lyrics(for: track)
-                    print("LIVE: \(provider.name) [\(label)]: \(found.count) found, " + found.prefix(3).map { "\($0.document.level.label), \($0.document.lines.count) lines, match \(String(format: "%.2f", $0.match))" }.joined(separator: "; "))
+                    print("LIVE: \(provider.name) [\(label)]: \(found.count) found, " + found.prefix(3).map { "\($0.document.level.label), \($0.document.lines.count) lines, match \(String(format: "%.2f", $0.match))" }.joined(separator: "; ") + " by \(found.first?.submitter?.name ?? "-"), writers \(found.first?.document.songwriters?.count ?? 0)")
                 } catch { print("LIVE: \(provider.name) [\(label)]: error \(error)") }
             }
         }

@@ -18,6 +18,7 @@ struct YouTubePlayerScreen: View {
     @State private var index = 0
     @State private var showsSources = false
     @State private var importing = false
+    @State private var held: LyricLine?
 
     private var video: YouTubeVideo { queue.videos.indices.contains(index) ? queue.videos[index] : queue.start }
 
@@ -48,6 +49,7 @@ struct YouTubePlayerScreen: View {
         }
         .onDisappear { remote.pause() }
         .sheet(isPresented: $showsSources) { LyricsSourcesSheet().environment(lyrics) }
+        .sheet(item: $held) { line in LineSheet(line: line, notes: lyrics.notes[line.id] ?? [], canLoop: false) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { if case .success(let url) = $0 { lyrics.importFile(url) } }
         .alert("Lyrics", isPresented: Binding(get: { lyrics.errorMessage != nil }, set: { if !$0 { lyrics.errorMessage = nil } })) {} message: { Text(lyrics.errorMessage ?? "") }
     }
@@ -77,8 +79,7 @@ struct YouTubePlayerScreen: View {
 
     @ViewBuilder private func words(size: CGFloat) -> some View {
         if let result = lyrics.current {
-            LyricsView(document: result.document, footer: "\(result.attribution ?? "Lyrics from \(result.providerName)"). \(result.document.level.label).",
-                       offset: lyrics.offset, fontSize: size, time: { remote.currentTime }, isPlaying: remote.isPlaying) { remote.seek(to: $0) }.id(result.id)
+            LyricsView(document: result.document, credits: lyrics.credits, offset: lyrics.offset, fontSize: size, noted: Set(lyrics.notes.keys), time: { remote.currentTime }, isPlaying: remote.isPlaying, hold: { held = $0 }) { remote.seek(to: $0) }.id(result.id)
         } else if lyrics.phase == .missing {
             VStack(spacing: 12) { Text("No lyrics found").font(.title3.bold()); Button("Import lyrics") { importing = true }.buttonStyle(.bordered) }
         } else { ProgressView("Finding lyrics").tint(.white) }

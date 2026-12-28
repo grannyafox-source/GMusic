@@ -1,56 +1,185 @@
 import AVFoundation
 import Observation
+import LyricsKit
+
+struct Playlist: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var name: String
+    var trackIDs: [UUID] = []
+    var note: String?
+}
+
+struct Album: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var kind: AlbumKind
+    var artist: String
+    var tracks: [Track]
+    var cover: Track { tracks.first { $0.coverFile != nil } ?? tracks.first { $0.artworkURL != nil } ?? tracks[0] }
+    var year: String? { tracks.compactMap(\.year).first }
+}
 
 @MainActor @Observable
 final class LibraryStore {
     private(set) var tracks: [Track] = []
+    private(set) var playlists: [Playlist] = []
     var errorMessage: String?
+    private(set) var isTidying = false
     private let index = URL.documentsDirectory.appending(path: "library.json")
+    private let lists = URL.documentsDirectory.appending(path: "playlists.json")
 
     init() {
-        guard let data = try? Data(contentsOf: index) else { return }
-        do { tracks = try JSONDecoder().decode([Track].self, from: data) }
+        tracks = read(index) ?? []
+        playlists = read(lists) ?? []
+    }
+    private func read<T: Decodable>(_ file: URL) -> T? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        do { return try JSONDecoder().decode(T.self, from: data) }
         catch {
             // Set the file aside, so that the next save cannot overwrite it.
-            let aside = URL.documentsDirectory.appending(path: "library-unreadable-\(Int(Date.now.timeIntervalSince1970)).json")
-            try? FileManager.default.moveItem(at: index, to: aside)
+            let aside = URL.documentsDirectory.appending(path: "unreadable-\(Int(Date.now.timeIntervalSince1970))-\(file.lastPathComponent)")
+            try? FileManager.default.moveItem(at: file, to: aside)
             errorMessage = "The library file could not be read. It was kept as \(aside.lastPathComponent)."
+            return nil
         }
     }
 
+    // MARK: Songs
+
+    func track(_ id: UUID) -> Track? { tracks.first { $0.id == id } }
+
     func importAudio(_ urls: [URL]) async {
+        var added: [UUID] = []
         for url in urls {
             do {
                 let name = try MediaFolder.adopt(url)
-                tracks.append(await Self.describe(name, fallback: url.deletingPathExtension().lastPathComponent))
+                let new = await Self.describe(name, fallback: url.deletingPathExtension().lastPathComponent)
+                // A file for a song that was transferred earlier fills that song in, so playlists stay whole.
+                if let i = tracks.firstIndex(where: { $0.isMissing && TrackMatcher.score($0.identity, new.identity) >= TrackMatcher.threshold }) {
+                    tracks[i].audioFile = new.audioFile; tracks[i].duration = new.duration; tracks[i].coverFile = new.coverFile ?? tracks[i].coverFile
+                    added.append(tracks[i].id)
+                } else { tracks.append(new); added.append(new.id) }
                 save()
             } catch { errorMessage = "\(url.lastPathComponent) could not be added. \(error.localizedDescription)" }
         }
+        await tidy(added)
     }
 
-    enum Attachment { case video, loop }
+    /// Fills in the explicit tag, album, track number and artwork from Apple's public store search. What the file says is kept.
+    func tidy(_ ids: [UUID]) async {
+        isTidying = true
+        defer { isTidying = false }
+        for id in ids {
+            guard let track = track(id), track.storeID == nil, let song = try? await Catalog.match(track.identity) else { continue }
+            guard let i = tracks.firstIndex(where: { $0.id == id }) else { continue }
+            tracks[i].storeID = song.trackId; tracks[i].albumID = song.collectionId; tracks[i].isExplicit = song.isExplicit
+            tracks[i].album = tracks[i].album ?? song.collectionName
+            tracks[i].albumArtist = song.collectionArtistName ?? song.artistName
+            tracks[i].trackNumber = tracks[i].trackNumber ?? song.trackNumber; tracks[i].discNumber = song.discNumber
+            tracks[i].genre = song.primaryGenreName; tracks[i].releaseDate = song.releaseDate
+            if tracks[i].coverFile == nil { tracks[i].artworkURL = song.artwork }
+            save()
+            // The store allows about 20 searches a minute.
+            if ids.count > 15 { try? await Task.sleep(for: .seconds(3)) }
+        }
+    }
+
+    enum Attachment { case video, loop, audio }
     @discardableResult
     func attach(_ url: URL, as kind: Attachment, to id: Track.ID) -> Track? {
         guard let i = tracks.firstIndex(where: { $0.id == id }) else { return nil }
         do {
             let name = try MediaFolder.adopt(url)
-            let old = kind == .video ? tracks[i].videoFile : tracks[i].loopFile
-            if kind == .video { tracks[i].videoFile = name } else { tracks[i].loopFile = name }
+            let old: String?
+            switch kind {
+            case .video: old = tracks[i].videoFile; tracks[i].videoFile = name
+            case .loop: old = tracks[i].loopFile; tracks[i].loopFile = name
+            case .audio: old = tracks[i].audioFile; tracks[i].audioFile = name; tracks[i].duration = nil
+            }
             remove(old); save()
             return tracks[i]
-        } catch { errorMessage = "That video could not be added. \(error.localizedDescription)"; return nil }
+        } catch { errorMessage = "That file could not be added. \(error.localizedDescription)"; return nil }
     }
 
-    func delete(_ offsets: IndexSet) {
-        for i in offsets { [tracks[i].audioFile, tracks[i].videoFile, tracks[i].loopFile, tracks[i].coverFile].forEach(remove) }
-        for i in offsets.sorted(by: >) { tracks.remove(at: i) }
+    func delete(_ ids: Set<UUID>) {
+        for track in tracks where ids.contains(track.id) {
+            [track.audioFile, track.videoFile, track.loopFile, track.coverFile].forEach(remove)
+            try? FileManager.default.removeItem(at: LyricsController.file(track.lyricsKey))
+        }
+        tracks.removeAll { ids.contains($0.id) }
+        for i in playlists.indices { playlists[i].trackIDs.removeAll { ids.contains($0) } }
+        save()
+    }
+
+    // MARK: Albums and playlists
+
+    var albums: [Album] {
+        let groups = Dictionary(grouping: tracks.filter { $0.album != nil }) { track in
+            "\(AlbumKind.split(track.album!).name.lowercased())|\((track.albumArtist ?? track.artist).lowercased())"
+        }
+        return groups.map { key, songs in
+            let sorted = songs.sorted { ($0.discNumber ?? 1, $0.trackNumber ?? 999, $0.title) < ($1.discNumber ?? 1, $1.trackNumber ?? 999, $1.title) }
+            let names = songs.compactMap(\.album).map(AlbumKind.split)
+            return Album(id: key, name: names[0].name, kind: names.first { $0.kind != .album }?.kind ?? .album, artist: sorted[0].albumArtist ?? sorted[0].artist, tracks: sorted)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    func tracks(in playlist: Playlist) -> [Track] {
+        let all = Dictionary(tracks.map { ($0.id, $0) }) { a, _ in a }
+        return playlist.trackIDs.compactMap { all[$0] }
+    }
+    @discardableResult func addPlaylist(_ name: String, _ ids: [UUID] = []) -> Playlist {
+        let new = Playlist(name: name, trackIDs: ids)
+        playlists.append(new); save()
+        return new
+    }
+    func update(_ playlist: Playlist) { if let i = playlists.firstIndex(where: { $0.id == playlist.id }) { playlists[i] = playlist; save() } }
+    func add(_ ids: [UUID], to playlist: UUID) {
+        guard let i = playlists.firstIndex(where: { $0.id == playlist }) else { return }
+        playlists[i].trackIDs += ids.filter { !playlists[i].trackIDs.contains($0) }; save()
+    }
+    func deletePlaylists(_ ids: Set<UUID>) { playlists.removeAll { ids.contains($0.id) }; save() }
+
+    // MARK: Transfers and packages
+
+    struct TransferReport: Identifiable { let id = UUID(); var lists = 0, matched = 0, waiting = 0; var newIDs: [UUID] = [] }
+
+    /// Songs already here are reused. The others are saved as entries that wait for a file.
+    func bring(_ incoming: [TransferList]) -> TransferReport {
+        var report = TransferReport()
+        // Looking up by title first keeps large libraries quick.
+        var byTitle = Dictionary(grouping: tracks.indices) { TrackMatcherKey.of(tracks[$0].title) }
+        for list in incoming {
+            var ids: [UUID] = []
+            for song in list.tracks {
+                let near = byTitle[TrackMatcherKey.of(song.title)] ?? []
+                if let i = near.first(where: { TrackMatcher.score(song, tracks[$0].identity) >= TrackMatcher.threshold }) {
+                    if !ids.contains(tracks[i].id) { ids.append(tracks[i].id) }
+                    if tracks[i].isMissing { if !report.newIDs.contains(tracks[i].id) { report.waiting += 1 } } else { report.matched += 1 }
+                } else {
+                    let new = Track(title: song.title, artist: song.artist, album: song.album, duration: song.duration, isrc: song.isrc)
+                    tracks.append(new); ids.append(new.id); report.newIDs.append(new.id); report.waiting += 1
+                    byTitle[TrackMatcherKey.of(song.title), default: []].append(tracks.count - 1)
+                }
+            }
+            playlists.append(Playlist(name: list.name, trackIDs: ids)); report.lists += 1
+        }
+        save()
+        return report
+    }
+    /// Adds the contents of a GMusic package. Songs with the same id are left as they are.
+    func merge(_ package: MusicPackage.Contents) {
+        let known = Set(tracks.map(\.id))
+        tracks += package.tracks.filter { !known.contains($0.id) }
+        for list in package.playlists { if let i = playlists.firstIndex(where: { $0.id == list.id }) { playlists[i] = list } else { playlists.append(list) } }
         save()
     }
 
     private func remove(_ name: String?) { if let url = MediaFolder.file(name) { try? FileManager.default.removeItem(at: url) } }
     private func save() {
-        do { try JSONEncoder().encode(tracks).write(to: index, options: .atomic) }
-        catch { errorMessage = "The library could not be saved. \(error.localizedDescription)" }
+        do {
+            try JSONEncoder().encode(tracks).write(to: index, options: .atomic)
+            try JSONEncoder().encode(playlists).write(to: lists, options: .atomic)
+        } catch { errorMessage = "The library could not be saved. \(error.localizedDescription)" }
     }
 
     private static func describe(_ name: String, fallback: String) async -> Track {
@@ -71,6 +200,16 @@ final class LibraryStore {
             default: break
             }
         }
+        if track.artist == "Unknown artist", let cut = fallback.range(of: " - ") {
+            track.artist = String(fallback[..<cut.lowerBound]); if track.title == fallback { track.title = String(fallback[cut.upperBound...]) }
+        }
         return track
+    }
+}
+
+enum TrackMatcherKey {
+    /// The first word of a title, without brackets or accents: enough to narrow a search.
+    static func of(_ title: String) -> String {
+        title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).split { !$0.isLetter && !$0.isNumber }.first { $0 != "the" }.map(String.init) ?? ""
     }
 }

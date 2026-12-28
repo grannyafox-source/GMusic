@@ -19,6 +19,20 @@ struct Track: Identifiable, Codable, Hashable {
     var artworkURL: URL?
     /// YouTube only.
     var youtubeID: String?
+    /// Facts from the store, filled in after import.
+    var storeID: Int?
+    var albumID: Int?
+    var albumArtist: String?
+    var trackNumber: Int?
+    var discNumber: Int?
+    var isExplicit: Bool?
+    var genre: String?
+    var releaseDate: String?
+    var year: String? { releaseDate.map { String($0.prefix(4)) } }
+
+    /// A song that was transferred from another service and has no file here yet.
+    var isMissing: Bool { origin == .localFile && audioFile == nil }
+    var lyricsKey: String { catalogID ?? youtubeID ?? id.uuidString }
 
     var identity: TrackIdentity { TrackIdentity(title: title, artist: artist, album: album, duration: duration, isrc: isrc, youtubeID: youtubeID) }
 }

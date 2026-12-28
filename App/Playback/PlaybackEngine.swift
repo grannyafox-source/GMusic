@@ -2,42 +2,63 @@ import AVFoundation
 import MediaPlayer
 import MusicKit
 import Observation
+import UIKit
 import LyricsKit
 
 /// One player for every source. The song is always the clock; the video follows it and is silent
 /// unless the listener asks for the video's own sound.
 @MainActor @Observable
 final class PlaybackEngine {
+    enum Repeat: String { case off, all, one }
+    enum Blend: String, CaseIterable, Identifiable { case off = "Off", crossfade = "Crossfade", automix = "AutoMix"; var id: Self { self } }
+
     private(set) var track: Track?
     private(set) var queue: [Track] = []
     private(set) var isPlaying = false
     private(set) var duration = 0.0
     private(set) var backdrop: BackdropDecision?
     private(set) var usesVideoSound = false
+    private(set) var mixNote: String?
     var errorMessage: String?
 
+    var repeats = Repeat(rawValue: UserDefaults.standard.string(forKey: "play.repeat") ?? "") ?? .off { didSet { UserDefaults.standard.set(repeats.rawValue, forKey: "play.repeat"); planNext() } }
+    private(set) var isShuffled = false
+    /// A section that plays over and over.
+    var loop: ClosedRange<Double>?
+    /// Set while the listener has marked a loop's start but not its end.
+    var loopStart: Double?
+
+    var blend = Blend(rawValue: UserDefaults.standard.string(forKey: "sound.blend") ?? "") ?? .off { didSet { UserDefaults.standard.set(blend.rawValue, forKey: "sound.blend"); planNext() } }
+    var fadeSeconds = UserDefaults.standard.object(forKey: "sound.fade") as? Double ?? 6 { didSet { UserDefaults.standard.set(fadeSeconds, forKey: "sound.fade"); planNext() } }
+    var surround = UserDefaults.standard.bool(forKey: "sound.surround") { didSet { UserDefaults.standard.set(surround, forKey: "sound.surround"); if surround != oldValue { reload(at: currentTime) } } }
+    var equalizerOn = UserDefaults.standard.bool(forKey: "sound.eq") { didSet { UserDefaults.standard.set(equalizerOn, forKey: "sound.eq"); applyEqualizer() } }
+    var gains: [Float] = UserDefaults.standard.array(forKey: "sound.gains") as? [Float] ?? [Float](repeating: 0, count: 10) { didSet { UserDefaults.standard.set(gains, forKey: "sound.gains"); applyEqualizer() } }
+
     @ObservationIgnored let videoPlayer = AVPlayer()
-    @ObservationIgnored private let songPlayer = AVPlayer()
+    @ObservationIgnored private let graph = SongGraph()
     @ObservationIgnored private let apple = ApplicationMusicPlayer.shared
-    @ObservationIgnored private var timer: Any?
-    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var original: [Track] = []
     @ObservationIgnored private var videoLength = 0.0
+    @ObservationIgnored private var plan: (next: Track, mix: MixPlan)?
+    @ObservationIgnored private var planning: Task<Void, Never>?
+    @ObservationIgnored private var beats = 0
+    @ObservationIgnored private var wasInterrupted = false
 
     init() {
         videoPlayer.isMuted = true
         videoPlayer.preventsDisplaySleepDuringVideoPlayback = false
         // Leaves the silent video out of AirPlay, so only the song is sent to speakers.
         videoPlayer.allowsExternalPlayback = false
-        timer = songPlayer.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+        graph.onEnd = { [weak self] in self?.songEnded() }
+        graph.onHandover = { [weak self] in self?.handOver() }
+        applyEqualizer()
         setUpRemoteCommands()
-        // Apple Music can be paused from Control Center, so its state is read back.
+        watchSystem()
         Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .milliseconds(30))
                 guard let self else { return }
-                if self.isAppleMusic { self.isPlaying = self.apple.state.playbackStatus == .playing }
+                self.tick()
             }
         }
     }
@@ -45,19 +66,31 @@ final class PlaybackEngine {
     var isAppleMusic: Bool { track?.origin == .appleMusic }
 
     /// Read this inside a TimelineView; it is exact at the moment it is called.
-    var currentTime: Double {
-        if isAppleMusic { return apple.playbackTime }
-        let time = songPlayer.currentTime().seconds
-        return time.isFinite ? time : 0
-    }
+    var currentTime: Double { isAppleMusic ? apple.playbackTime : graph.time }
 
     // MARK: Transport
 
     func play(_ track: Track, queue: [Track]) {
-        self.queue = queue
+        original = queue.filter { !$0.isMissing }
+        isShuffled = false
+        self.queue = original
         load(track)
         resume()
     }
+    func shuffle(_ tracks: [Track]) {
+        let songs = tracks.filter { !$0.isMissing }
+        guard let first = songs.randomElement() else { return }
+        original = songs; isShuffled = true
+        queue = [first] + songs.filter { $0.id != first.id }.shuffled()
+        load(first); resume()
+    }
+    func toggleShuffle() {
+        guard let track else { return }
+        isShuffled.toggle()
+        queue = isShuffled ? [track] + original.filter { $0.id != track.id }.shuffled() : original
+        planNext()
+    }
+    func cycleRepeat() { repeats = repeats == .off ? .all : repeats == .all ? .one : .off }
 
     func togglePlay() { isPlaying ? pause() : resume() }
 
@@ -73,15 +106,15 @@ final class PlaybackEngine {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
-        } catch { errorMessage = "Audio could not start. \(error.localizedDescription)" }
-        songPlayer.play()
-        isPlaying = true
+            try graph.play()
+            isPlaying = true
+        } catch { isPlaying = false; errorMessage = "Audio could not start. \(error.localizedDescription)" }
         followVideo(jump: true)
         updateNowPlaying()
     }
 
     func pause() {
-        if isAppleMusic { apple.pause() } else { songPlayer.pause() }
+        if isAppleMusic { apple.pause() } else { graph.pause() }
         videoPlayer.pause()
         isPlaying = false
         updateNowPlaying()
@@ -90,54 +123,82 @@ final class PlaybackEngine {
     func seek(to seconds: Double) {
         let target = max(0, duration > 0 ? min(seconds, duration - 0.05) : seconds)
         if isAppleMusic { apple.playbackTime = target; return }
-        songPlayer.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in self?.followVideo(jump: true); self?.updateNowPlaying() }
-        }
+        reload(at: target)
     }
 
     func skip(_ step: Int) {
         if step < 0, currentTime > 3 { seek(to: 0); return }
-        guard let track, let index = queue.firstIndex(where: { $0.id == track.id }) else { return }
-        guard queue.indices.contains(index + step) else { if step < 0 { seek(to: 0) } else { pause() }; return }
-        play(queue[index + step], queue: queue)
+        guard let next = neighbor(step) else { if step < 0 { seek(to: 0) } else { pause(); reload(at: 0) }; return }
+        load(next); resume()
+    }
+    private func neighbor(_ step: Int) -> Track? {
+        guard let track, let index = queue.firstIndex(where: { $0.id == track.id }) else { return nil }
+        if queue.indices.contains(index + step) { return queue[index + step] }
+        return repeats == .all && !queue.isEmpty ? queue[(index + step + queue.count) % queue.count] : nil
+    }
+    private func songEnded() {
+        if let loop { seek(to: loop.lowerBound) }
+        else if repeats == .one { seek(to: 0) }
+        else { skip(1) }
     }
 
-    /// Called after a video or an animated cover is attached to the song that is playing.
+    /// Called after something is attached to the song that is playing.
     func refresh(_ updated: Track) {
+        for i in queue.indices where queue[i].id == updated.id { queue[i] = updated }
         guard updated.id == track?.id else { return }
+        let sameVideo = updated.videoFile == track?.videoFile
         track = updated
-        loadVideo(for: updated)
-        if isPlaying { followVideo(jump: true) }
+        if !sameVideo { loadVideo(for: updated); if isPlaying { followVideo(jump: true) } }
     }
 
     func setVideoSound(_ on: Bool) {
         guard backdrop == .synced else { return }
         usesVideoSound = on
         videoPlayer.isMuted = !on
-        songPlayer.isMuted = on
+        graph.isMuted = on
     }
+
+    // MARK: Loops
+
+    /// First tap marks the start, the second marks the end, the third clears it.
+    func markLoop() {
+        if loop != nil { loop = nil; loopStart = nil }
+        else if let start = loopStart {
+            loopStart = nil
+            if currentTime > start + 0.5 { loop = start...currentTime; seek(to: start) }
+        } else { loopStart = currentTime }
+        planNext()
+    }
+    func loopSection(_ start: Double, _ end: Double) { loopStart = nil; loop = start...max(end, start + 0.5); seek(to: start); if !isPlaying { resume() }; planNext() }
+    func clearLoop() { loop = nil; loopStart = nil; planNext() }
 
     // MARK: Loading
 
     private func load(_ new: Track) {
-        songPlayer.pause(); apple.pause()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        apple.pause()
+        show(new)
+        if new.origin == .appleMusic { graph.stop(); return }
+        reload(at: 0)
+    }
+    private func show(_ new: Track) {
         track = new
         duration = new.duration ?? 0
+        loop = nil; loopStart = nil
         usesVideoSound = false
         videoPlayer.isMuted = true
-        songPlayer.isMuted = false
-
-        if new.origin == .appleMusic {
-            songPlayer.replaceCurrentItem(with: nil)
-        } else if let url = MediaFolder.file(new.audioFile) {
-            let item = AVPlayerItem(url: url)
-            songPlayer.replaceCurrentItem(with: item)
-            endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.skip(1) }
-            }
-        }
+        graph.isMuted = false
         loadVideo(for: new)
+        planNext()
+    }
+    private func reload(at seconds: Double) {
+        guard let track, !isAppleMusic, let url = MediaFolder.file(track.audioFile) else { return }
+        do {
+            duration = try graph.load(url, at: seconds, surround: surround)
+            if isPlaying { try graph.play() }
+        } catch { isPlaying = false; errorMessage = "\(track.title) could not be opened. \(error.localizedDescription)" }
+        followVideo(jump: true)
+        updateNowPlaying()
+        if plan == nil { planNext() }
     }
 
     private func loadVideo(for track: Track) {
@@ -158,8 +219,50 @@ final class PlaybackEngine {
         }
     }
 
-    // MARK: Keeping the silent video in step
+    // MARK: Mixing into the next song
 
+    private func planNext() {
+        planning?.cancel(); plan = nil; mixNote = nil
+        guard blend != .off, !surround, repeats != .one, loop == nil, let track, track.origin == .localFile, let next = neighbor(1), next.id != track.id, next.audioFile != nil else { return }
+        let style = blend, seconds = fadeSeconds
+        planning = Task {
+            let length = track.duration ?? duration, nextLength = next.duration ?? 180
+            var mix = MixPlan.make(from: nil, duration: length, to: nil, newDuration: nextLength)
+            mix.length = min(seconds, length / 3, nextLength / 3); mix.outAt = max(0, length - mix.length)
+            if style == .automix {
+                let old = await BeatLibrary.shared.map(for: track), new = await BeatLibrary.shared.map(for: next)
+                mix = MixPlan.make(from: old, duration: length, to: new, newDuration: nextLength)
+            }
+            guard !Task.isCancelled, self.track?.id == track.id else { return }
+            plan = (next, mix)
+            mixNote = style == .automix ? (mix.isBeatMatched ? "AutoMix: beats matched into \(next.title)" : "AutoMix: smooth fade into \(next.title)") : nil
+        }
+    }
+    private func handOver() {
+        guard let next = plan?.next else { return }
+        show(next)
+        duration = next.duration ?? duration
+        followVideo(jump: true)
+        updateNowPlaying()
+    }
+
+    // MARK: Clock
+
+    private func tick() {
+        beats += 1
+        if isAppleMusic {
+            if beats % 16 == 0 { isPlaying = apple.state.playbackStatus == .playing }
+            return
+        }
+        guard isPlaying else { return }
+        graph.step()
+        let now = currentTime
+        if let loop, now >= loop.upperBound { seek(to: loop.lowerBound); return }
+        if let plan, !graph.isMixing, now >= plan.mix.outAt - 0.6, now < plan.mix.outAt - 0.1, let url = MediaFolder.file(plan.next.audioFile) { try? graph.beginMix(to: url, plan: plan.mix) }
+        if beats % 16 == 0 { followVideo() }
+    }
+
+    /// Keeps the silent video in step.
     private func followVideo(jump: Bool = false) {
         guard backdrop == .synced, videoLength > 0, videoPlayer.currentItem != nil else { return }
         // A video shorter than the song loops.
@@ -174,15 +277,29 @@ final class PlaybackEngine {
         }
     }
 
-    private func tick() {
-        if let seconds = songPlayer.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 { duration = seconds }
-        let playing = songPlayer.timeControlStatus != .paused
-        if !isAppleMusic, songPlayer.currentItem != nil, playing != isPlaying {
-            // A phone call or unplugged headphones paused the song without going through our buttons.
-            isPlaying = playing
-            if !playing { videoPlayer.pause() }
+    private func applyEqualizer() { graph.setEqualizer(gains, on: equalizerOn) }
+
+    // MARK: Calls, headphones, route changes
+
+    private func watchSystem() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let kind = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let resumes = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+            MainActor.assumeIsolated {
+                guard let self, !self.isAppleMusic else { return }
+                if kind == .began { self.wasInterrupted = self.isPlaying; if self.isPlaying { self.pause() } }
+                else if self.wasInterrupted, resumes { self.wasInterrupted = false; self.resume() }
+            }
         }
-        followVideo()
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+            MainActor.assumeIsolated { if reason == .oldDeviceUnavailable, let self, self.isPlaying { self.pause() } }
+        }
+        // Switching outputs stops the audio engine, so the song is set up again where it was.
+        center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph.configurationObject, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, !self.isAppleMusic, self.track != nil { self.reload(at: self.currentTime) } }
+        }
     }
 
     // MARK: Lock Screen and Control Center (Apple Music does its own)

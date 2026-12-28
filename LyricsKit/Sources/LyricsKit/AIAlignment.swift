@@ -162,10 +162,8 @@ public enum AIAlignment {
 
     static func timedWord(_ text: String, _ start: Double, _ end: Double) -> Word {
         let parts = end - start >= 0.24 ? Syllabifier.split(text) : [text]
-        let total = Double(max(1, parts.reduce(0) { $0 + $1.count }))
         var cursor = start
-        return Word(parts.enumerated().map { i, part in
-            let stop = i == parts.count - 1 ? end : cursor + (end - start) * Double(part.count) / total
+        return Word(zip(parts, syllableEnds(parts, start, end)).map { part, stop in
             defer { cursor = stop }
             return Syllable(part, start: cursor, end: stop)
         })
