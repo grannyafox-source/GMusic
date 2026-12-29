@@ -117,6 +117,15 @@ struct CollectionTools: View {
         } else {
             Button("AI lyrics for all songs", systemImage: "sparkles") { ai.startBatch(tracks, lyrics: lyrics) }.disabled(!tracks.contains { $0.audioFile != nil } || ai.isWorking)
         }
+        if let download = lyrics.download {
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: Double(download.done), total: Double(max(1, download.total))) { Text(download.isFinished ? "Lyrics saved on this iPhone" : "Saving lyrics, \(download.done) of \(download.total)") }
+                if download.missing > 0 { Text("\(download.missing) songs had no lyrics in any source.").font(.caption).foregroundStyle(.secondary) }
+                Button(download.isFinished ? "Clear" : "Stop") { lyrics.stopDownload() }
+            }
+        } else {
+            Button("Save lyrics for offline", systemImage: "arrow.down.doc") { lyrics.downloadAll(tracks) }
+        }
         Button("Save as a package", systemImage: "shippingbox") { package = MusicPackage(tracks: tracks, playlists: playlist.map { [$0] } ?? [Playlist(name: name, trackIDs: tracks.map(\.id))]); saving = true }
             .fileExporter(isPresented: $saving, document: package, contentType: .folder, defaultFilename: name) { result in
                 if case .failure(let error) = result { saved = error.localizedDescription } else { saved = "Saved with its songs, videos, artwork and lyrics." }

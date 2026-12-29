@@ -38,13 +38,13 @@ final class AppPartsTests: XCTestCase {
         }
     }
     /// Silence, then a tone from the given second on.
-    private func lateTone(from start: Double, seconds: Double, rate: Double = 44100) throws -> URL {
+    private func lateTone(from start: Double, seconds: Double, rate: Double = 44100, hz: Double = 1000, level: Float = 0.5) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".caf")
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate * seconds))!
         buffer.frameLength = buffer.frameCapacity
-        for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Double(n) < start * rate ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * 1000)) * 0.5 } }
+        for c in 0..<2 { for n in 0..<Int(buffer.frameLength) { buffer.floatChannelData![c][n] = Double(n) < start * rate ? 0 : Float(sin(Double(n) / 44100 * 2 * .pi * hz)) * level } }
         try file.write(from: buffer)
         return url
     }
@@ -85,7 +85,7 @@ final class AppPartsTests: XCTestCase {
 
     func testOverlapHandsOver() throws {
         let graph = SongGraph(offline: true)
-        graph.setEqualizer([6, 5, 3, 0, -2, 0, 2, 3, 3, 2], on: true)
+        graph.setEqualizer(EqualizerCurve(gains: [6, 5, 3, 0, -2, 0, 2, 3, 3, 2]))
         var handed = 0, ended = 0
         graph.onHandover = { handed += 1 }; graph.onEnd = { ended += 1 }
         _ = try graph.load(song(440, seconds: 10, channels: 2), at: 0, surround: false)
@@ -103,6 +103,22 @@ final class AppPartsTests: XCTestCase {
         print("LIVE: overlap ended at \(graph.time), quietest \(quietest), ends \(ended)")
         // The new song plays 4% fast for 4 seconds, then eases back over 6.48.
         XCTAssertEqual(graph.time, 1 + (3.6 + 460.0 / 30 - 4) + 0.16 + 0.13, accuracy: 0.06)
+    }
+
+    /// The song player's equalizer and the video equalizer must sound the same.
+    func testBothEqualizersAgree() throws {
+        let curve = EqualizerCurve(gains: [0, 0, 0, 0, 0, 8, 0, 0, 0, 0], boost: 0, keepsLevel: true)
+        for hz in [1000.0, 1400, 250] {
+            let url = try lateTone(from: 0, seconds: 4, hz: hz, level: 0.1)
+            func level(_ curve: EqualizerCurve?) throws -> Float { let g = SongGraph(offline: true); g.setEqualizer(curve); _ = try g.load(url, at: 0, surround: false); try g.play(); _ = try g.render(seconds: 1); defer { g.stop() }; return try g.render(seconds: 1) }
+            let song = 20 * log10(try level(curve) / level(nil))
+            let filter = try XCTUnwrap(EqualizerFilter(channels: 1, rate: 44100, curve: curve))
+            var x = (0..<88200).map { Float(sin(Double($0) / 44100 * 2 * .pi * hz)) * 0.1 }
+            x.withUnsafeMutableBufferPointer { filter.process([$0.baseAddress!], frames: 88200) }
+            let video = 20 * log10((x[44100...].map { $0 * $0 }.reduce(0, +) / 44100).squareRoot() / (0.1 / Float(2).squareRoot()))
+            print("LIVE: equalizer at \(hz) Hz: song \(song) dB, video \(video) dB")
+            XCTAssertEqual(song, video, accuracy: 1.2)
+        }
     }
 
     func testLyricLetters() throws {

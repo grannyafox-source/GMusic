@@ -13,7 +13,7 @@ final class LyricsAI {
     struct Batch { var total: Int; var done = 0; var made = 0; var skipped = 0; var failed: [String] = []; var current = ""; var isFinished = false
         var summary: String { "\(done) of \(total). \(made) made, \(skipped) already had good lyrics" + (failed.isEmpty ? "." : ", \(failed.count) failed: \(failed.prefix(3).joined(separator: ", ")).") }
     }
-    enum Phase: Equatable { case idle, downloading(Double), loading, listening(Double), done, failed(String) }
+    enum Phase: Equatable { case idle, separating(Double), downloading(Double), loading, listening(Double), done, failed(String) }
     enum Model: String, CaseIterable, Identifiable {
         case fast = "openai_whisper-base"
         case best = "openai_whisper-large-v3-v20240930_626MB"
@@ -27,6 +27,9 @@ final class LyricsAI {
     private(set) var batch: Batch?
     var model: Model = LyricsAI.savedModel() { didSet { UserDefaults.standard.set(model.rawValue, forKey: "ai.model"); if model != oldValue { kit = nil } } }
 
+    /// Takes the instruments away before listening. Slower, and much better on loud or busy songs.
+    var separates = UserDefaults.standard.object(forKey: "ai.separate") as? Bool ?? true { didSet { UserDefaults.standard.set(separates, forKey: "ai.separate") } }
+
     @ObservationIgnored private var kit: WhisperKit?
     @ObservationIgnored private var job: Task<Void, Never>?
 
@@ -36,7 +39,7 @@ final class LyricsAI {
     }
 
     var isWorking: Bool {
-        switch phase { case .downloading, .loading, .listening: return true; default: return false }
+        switch phase { case .separating, .downloading, .loading, .listening: return true; default: return false }
     }
 
     func start(_ task: Job, track: Track, words: LyricsDocument?, language: String?) {
@@ -59,7 +62,15 @@ final class LyricsAI {
     }
 
     /// Listens, then either keeps the given words or writes its own, and holds each note for as long as it is sung.
-    private func make(from file: URL, words: LyricsDocument?, language: String?) async throws -> LyricsDocument {
+    private func make(from song: URL, words: LyricsDocument?, language: String?) async throws -> LyricsDocument {
+        var file = song
+        if separates, VocalSeparation.isAvailable {
+            phase = .separating(0)
+            // Both models at once could be too much for the phone's memory.
+            kit = nil
+            file = try await VocalSeparation.shared.vocals(of: song) { part in Task { @MainActor [weak self] in if case .separating = self?.phase { self?.phase = .separating(part) } } }
+            try Task.checkCancellation()
+        }
         let kit = try await prepare()
         try Task.checkCancellation()
         phase = .listening(0)

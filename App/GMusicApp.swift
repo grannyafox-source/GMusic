@@ -3,23 +3,50 @@ import LyricsKit
 
 @main
 struct GMusicApp: App {
-    @State private var library = LibraryStore()
-    @State private var player = PlaybackEngine()
-    @State private var lyrics = LyricsController()
-    @State private var ai = LyricsAI()
+    @UIApplicationDelegateAdaptor(Starter.self) private var starter
+    private let model = AppModel.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(library).environment(player).environment(lyrics).environment(ai)
+                .environment(model.library).environment(model.player).environment(model.lyrics).environment(model.ai).environment(model.live)
                 .tint(.orange)
         }
     }
 }
 
+/// One set of everything, created when the app starts. A widget button can start the app without opening it.
+@MainActor
+final class AppModel {
+    static let shared = AppModel()
+    let library = LibraryStore(), player = PlaybackEngine(), lyrics = LyricsController(), ai = LyricsAI()
+    let live: LiveUpdates
+
+    private init() {
+        live = LiveUpdates(player: player, lyrics: lyrics)
+        player.restore(from: library.tracks)
+        PlayerCommands.run = { [player] command in
+            switch command {
+            case .toggle: player.togglePlay()
+            case .next: player.skip(1)
+            case .previous: player.skip(-1)
+            }
+        }
+        // Lyrics follow the song even when no screen is open, for the widgets and the Live Activity.
+        Task { [player, lyrics] in
+            var shown: UUID?
+            while !Task.isCancelled {
+                if let track = player.track, track.id != shown { shown = track.id; Task { await lyrics.load(for: track) } }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+}
+final class Starter: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool { _ = AppModel.shared; return true }
+}
+
 struct RootView: View {
-    @Environment(PlaybackEngine.self) private var player
-    @Environment(LyricsController.self) private var lyrics
     @State private var showPlayer = false
 
     var body: some View {
@@ -34,10 +61,6 @@ struct RootView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .fullScreenCover(isPresented: $showPlayer) { NowPlayingView() }
-        .task(id: player.track?.id) {
-            guard let track = player.track else { return }
-            await lyrics.load(for: track)
-        }
     }
 }
 

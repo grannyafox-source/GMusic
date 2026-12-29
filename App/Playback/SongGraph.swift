@@ -18,7 +18,6 @@ final class SongGraph {
     private static let readAhead: AVAudioFramePosition = 4000
     private struct Mix { var plan: MixPlan; var began: Double; var shown = false }
 
-    static let bands: [Float] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
     private let engine = AVAudioEngine()
     private let decks = [Deck(), Deck()]
     private let surround = SurroundDeck()
@@ -52,7 +51,7 @@ final class SongGraph {
         engine.connect(premix, to: equalizer, format: nil)
         engine.connect(equalizer, to: limiter, format: nil)
         engine.connect(limiter, to: engine.mainMixerNode, format: nil)
-        for (band, hz) in zip(equalizer.bands, Self.bands) { band.filterType = .parametric; band.frequency = hz; band.bandwidth = 1; band.gain = 0; band.bypass = false }
+        for (band, hz) in zip(equalizer.bands, EqualizerCurve.bands) { band.filterType = .parametric; band.frequency = hz; band.bandwidth = 1; band.gain = 0; band.bypass = false }
         surround.attach(to: engine, output: premix)
     }
 
@@ -60,11 +59,13 @@ final class SongGraph {
     var isMixing: Bool { mix != nil }
     var isMuted = false { didSet { engine.mainMixerNode.outputVolume = isMuted ? 0 : 1 } }
 
-    func setEqualizer(_ gains: [Float], on: Bool) {
-        for (band, gain) in zip(equalizer.bands, gains) { band.gain = max(-12, min(12, gain)) }
-        // Boosts are taken off the overall level first, so they cannot clip.
-        equalizer.globalGain = on ? -max(0, gains.max() ?? 0) : 0
-        equalizer.bypass = !on
+    /// Nil switches the equalizer off. The limiter after it catches peaks when the boost is up.
+    func setEqualizer(_ curve: EqualizerCurve?) {
+        if let curve {
+            for (band, gain) in zip(equalizer.bands, curve.gains) { band.gain = gain }
+            equalizer.globalGain = curve.overall
+        }
+        equalizer.bypass = curve == nil
     }
 
     /// How long the headphones or speakers take to play what they are sent. Bluetooth can take a fifth of a second.

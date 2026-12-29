@@ -41,8 +41,16 @@ struct AILyricsSheet: View {
                     if task == .mine {
                         Section("Your lyrics") {
                             TextEditor(text: $mine).frame(minHeight: 180).accessibilityLabel("Your lyrics")
+                            if mine.isEmpty, let genius = lyrics.results.first(where: { $0.providerID == "geniuswords" || $0.id.hasPrefix("lyrica-genius") }) {
+                                Button("Start from the Genius words") { mine = genius.document.lines.map(\.text).filter { !($0.hasPrefix("[") && $0.hasSuffix("]")) }.joined(separator: "\n") }
+                            }
                             if mine.isEmpty, let current = lyrics.current { Button("Start from the current lyrics") { mine = current.document.lines.map { ($0.isSecondVoice ? "> " : "") + $0.text }.joined(separator: "\n") } }
                         }
+                    }
+                    if VocalSeparation.isAvailable {
+                        Section {
+                            Toggle("Separate the vocals first", isOn: $ai.separates)
+                        } footer: { Text("Demucs removes the instruments on this iPhone, so the AI only hears the voice. It adds a few minutes the first time for each song.") }
                     }
                     Section {
                         Picker("Quality", selection: $ai.model) {
@@ -66,6 +74,7 @@ struct AILyricsSheet: View {
 
     @ViewBuilder private var action: some View {
         switch ai.phase {
+        case .separating(let part): working("Separating the vocals. Keep the app open.", part)
         case .downloading(let part): working("Downloading the speech model", part)
         case .loading: working("Getting the model ready. The first time can take a few minutes.", nil)
         case .listening(let part): working("Listening. Keep the app open.", part)

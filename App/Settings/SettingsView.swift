@@ -28,6 +28,8 @@ struct SettingsView: View {
                 } header: { Text("API keys") } footer: {
                     Text("Keys are kept in this iPhone's Keychain. Get them from genius.com/api-clients, console.cloud.google.com, fal.ai/dashboard/keys and developer.musixmatch.com.")
                 }
+                LyricaSection()
+                WidgetsSection()
                 AIModelSection()
                 Section("Not available yet") {
                     ForEach(UnavailableSource.all) { source in

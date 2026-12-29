@@ -29,7 +29,7 @@ final class LyricsController {
     /// Built when needed, so a key added in Settings is used straight away.
     static var available: [any LyricsProvider] {
         [UnisonProvider(), LRCRedProvider(), BetterLyricsProvider(key: Secrets.betterLyrics.value), PaxsenixProvider(key: Secrets.paxsenix.value), LRCLIBProvider(),
-         MusixmatchProvider(key: Secrets.musixmatch.value), NetEaseProvider()]
+         LrcmuxProvider.best, LrcmuxProvider.genius, LyricaProvider(address: UserDefaults.standard.string(forKey: "lyrica.address")), MusixmatchProvider(key: Secrets.musixmatch.value), NetEaseProvider()]
     }
     /// The saved order, with sources added by an update placed at the end.
     private static func savedOrder() -> [String] {
@@ -53,22 +53,87 @@ final class LyricsController {
         if let saved = Self.saved(for: key) {
             results = [saved]; current = saved; phase = .ready
         }
+        userChose = false
         async let story = MeaningStore.shared.meaning(for: track)
-        let found = await lookUp(track)
+        if let kept = Self.found(for: key) { show(kept.lookup.results) }
+        let found = await lookUp(track) { [weak self] partial in await self?.arrived(partial, for: key) }
         guard trackKey == key else { return } // The song changed while we were waiting.
         failures = found.failures
-        results += found.results
-        if current == nil { current = found.results.first }
+        show(found.results)
         phase = current == nil ? .missing : .ready
         let about = await story
         if trackKey == key { meaning = about }
     }
 
+    @ObservationIgnored private var userChose = false
+    private func arrived(_ partial: [LyricsResult], for key: String) { if trackKey == key, !partial.isEmpty { show(partial) } }
+    /// Better timing replaces what is on screen, unless the listener picked a version or it is their own file.
+    private func show(_ found: [LyricsResult]) {
+        results = results.filter { $0.providerID == "imported" } + found
+        guard let best = found.first else { return }
+        guard let now = current else { current = best; phase = .ready; return }
+        if !userChose, now.providerID != "imported", now.id != best.id, best.document.level > now.document.level { current = best }
+    }
+
+    // MARK: Kept lyrics
+
+    /// Everything the sources answered is kept on the phone, so lyrics work offline and the free servers are asked less.
+    private struct Kept: Codable { var date: Date; var lookup: LyricsLookup }
+    private nonisolated static let keptFolder: URL = {
+        let url = URL.applicationSupportDirectory.appending(path: "FoundLyrics", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+    private nonisolated static func keptFile(_ key: String) -> URL { keptFolder.appending(path: key + ".json") }
+    private static func found(for key: String) -> Kept? { (try? Data(contentsOf: keptFile(key))).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) } }
+    static func hasLyrics(_ track: Track) -> Bool { FileManager.default.fileExists(atPath: file(track.lyricsKey).path) || found(for: track.lyricsKey)?.lookup.results.isEmpty == false }
+    static func forget(_ key: String) { try? FileManager.default.removeItem(at: file(key)); try? FileManager.default.removeItem(at: keptFile(key)) }
+
+    struct Download { var total: Int; var done = 0; var missing = 0; var isFinished = false }
+    private(set) var download: Download?
+    @ObservationIgnored private var downloading: Task<Void, Never>?
+    /// Fetches and keeps lyrics for songs that have none on the phone yet.
+    func downloadAll(_ tracks: [Track]) {
+        guard download == nil || download?.isFinished == true else { return }
+        let wanted = tracks.filter { !Self.hasLyrics($0) }
+        download = Download(total: wanted.count, isFinished: wanted.isEmpty)
+        downloading = Task {
+            for track in wanted {
+                guard !Task.isCancelled else { break }
+                if await lookUp(track).results.isEmpty { download?.missing += 1 }
+                download?.done += 1
+                // Spaced out, because the servers are free and run by volunteers.
+                try? await Task.sleep(for: .seconds(2))
+            }
+            download?.isFinished = true
+        }
+    }
+    func stopDownload() { downloading?.cancel(); download = nil }
+
+    func searchAgain(_ track: Track) async {
+        try? FileManager.default.removeItem(at: Self.keptFile(track.lyricsKey))
+        await load(for: track)
+    }
+
+    /// Kept lyrics with word timing are used as they are. Others are looked up again after three days.
+    func lookUp(_ track: Track, found: (@Sendable ([LyricsResult]) async -> Void)? = nil) async -> LyricsLookup {
+        let key = track.lyricsKey, kept = Self.found(for: key)
+        if let kept, kept.lookup.results.first?.document.level ?? .unsynced >= .word || Date.now.timeIntervalSince(kept.date) < 3 * 86400 { return kept.lookup }
+        var fresh = await askSources(track, found: found)
+        // A source that failed this time keeps its earlier answer.
+        if let kept {
+            let old = kept.lookup.results.filter { fresh.failures[$0.providerID] != nil }
+            if !old.isEmpty { fresh.results = ProviderManager.rank(fresh.results + old, order: order, strictOrder: strictOrder) }
+        }
+        if !fresh.results.isEmpty { try? JSONEncoder().encode(Kept(date: .now, lookup: LyricsLookup(results: fresh.results, failures: [:]))).write(to: Self.keptFile(key), options: .atomic) }
+        return fresh
+    }
+
     /// Asks the sources that are switched on.
-    func lookUp(_ track: Track) async -> LyricsLookup {
+    private func askSources(_ track: Track, found: (@Sendable ([LyricsResult]) async -> Void)?) async -> LyricsLookup {
         let available = Self.available
         let providers = order.compactMap { id in available.first { $0.id == id } }.filter { !disabled.contains($0.id) }
-        return await ProviderManager(providers: providers, strictOrder: strictOrder).lookUp(track.identity)
+        return await ProviderManager(providers: providers, strictOrder: strictOrder).lookUp(track.identity, found: found)
     }
 
     private func placeNotes() { notes = meaning.flatMap { story in current.map { NoteMatcher.place(story.notes, on: $0.document) } } ?? [:] }
@@ -96,7 +161,7 @@ final class LyricsController {
         current = result
     }
 
-    func choose(_ result: LyricsResult) { current = result; phase = .ready }
+    func choose(_ result: LyricsResult) { userChose = true; current = result; phase = .ready }
 
     /// TTML, LRC, enhanced LRC, SRT, VTT or plain text.
     func importFile(_ url: URL) {

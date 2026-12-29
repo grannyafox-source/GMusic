@@ -31,6 +31,17 @@ final class LibraryStore {
     init() {
         tracks = read(index) ?? []
         playlists = read(lists) ?? []
+        Task { await checkSound() }
+    }
+
+    /// Looks for Dolby sound in songs added before this version.
+    private func checkSound() async {
+        for track in tracks where track.sound == nil {
+            guard let url = MediaFolder.file(track.audioFile) else { continue }
+            let kind = await AtmosDeck.kind(of: url)
+            if let i = tracks.firstIndex(where: { $0.id == track.id }) { tracks[i].sound = kind }
+        }
+        save()
     }
     private func read<T: Decodable>(_ file: URL) -> T? {
         guard let data = try? Data(contentsOf: file) else { return nil }
@@ -53,10 +64,11 @@ final class LibraryStore {
         for url in urls {
             do {
                 let name = try MediaFolder.adopt(url)
-                let new = await Self.describe(name, fallback: url.deletingPathExtension().lastPathComponent)
+                var new = await Self.describe(name, fallback: url.deletingPathExtension().lastPathComponent)
+                try await Self.splitVideo(&new)
                 // A file for a song that was transferred earlier fills that song in, so playlists stay whole.
                 if let i = tracks.firstIndex(where: { $0.isMissing && TrackMatcher.score($0.identity, new.identity) >= TrackMatcher.threshold }) {
-                    tracks[i].audioFile = new.audioFile; tracks[i].duration = new.duration; tracks[i].coverFile = new.coverFile ?? tracks[i].coverFile
+                    tracks[i].audioFile = new.audioFile; tracks[i].sound = new.sound; tracks[i].videoFile = tracks[i].videoFile ?? new.videoFile; tracks[i].duration = new.duration; tracks[i].coverFile = new.coverFile ?? tracks[i].coverFile
                     added.append(tracks[i].id)
                 } else { tracks.append(new); added.append(new.id) }
                 save()
@@ -94,17 +106,45 @@ final class LibraryStore {
             switch kind {
             case .video: old = tracks[i].videoFile; tracks[i].videoFile = name
             case .loop: old = tracks[i].loopFile; tracks[i].loopFile = name
-            case .audio: old = tracks[i].audioFile; tracks[i].audioFile = name; tracks[i].duration = nil
+            case .audio: remove(tracks[i].otherAudio); tracks[i].otherAudio = nil; tracks[i].isRemastered = nil
+                old = tracks[i].audioFile; tracks[i].audioFile = name; tracks[i].duration = nil; tracks[i].sound = nil
+                Task { await checkSound() }
             }
-            remove(old); save()
+            // A video can be both the picture and the sound of a song.
+            if let old, !tracks[i].files.contains(old) { remove(old) }
+            save()
             return tracks[i]
         } catch { errorMessage = "That file could not be added. \(error.localizedDescription)"; return nil }
     }
 
+    /// Keeps the original next to the new version.
+    func addRemaster(_ url: URL, to id: Track.ID) -> Track? {
+        guard let i = tracks.firstIndex(where: { $0.id == id }) else { return nil }
+        do {
+            let name = try MediaFolder.adopt(url)
+            if tracks[i].isRemastered == true { remove(tracks[i].audioFile) } else { remove(tracks[i].otherAudio); tracks[i].otherAudio = tracks[i].audioFile }
+            tracks[i].audioFile = name; tracks[i].isRemastered = true; save()
+            return tracks[i]
+        } catch { errorMessage = "The remaster could not be saved. \(error.localizedDescription)"; return nil }
+    }
+    /// Switches between the original and the remaster.
+    func swapVersions(_ id: Track.ID) -> Track? {
+        guard let i = tracks.firstIndex(where: { $0.id == id }), let other = tracks[i].otherAudio else { return nil }
+        tracks[i].otherAudio = tracks[i].audioFile; tracks[i].audioFile = other; tracks[i].isRemastered = !(tracks[i].isRemastered ?? false); save()
+        return tracks[i]
+    }
+    func removeRemaster(_ id: Track.ID) -> Track? {
+        guard let i = tracks.firstIndex(where: { $0.id == id }), let other = tracks[i].otherAudio else { return nil }
+        let made = tracks[i].isRemastered == true ? tracks[i].audioFile : other
+        if tracks[i].isRemastered == true { tracks[i].audioFile = other }
+        tracks[i].otherAudio = nil; tracks[i].isRemastered = nil; remove(made); save()
+        return tracks[i]
+    }
+
     func delete(_ ids: Set<UUID>) {
         for track in tracks where ids.contains(track.id) {
-            [track.audioFile, track.videoFile, track.loopFile, track.coverFile].forEach(remove)
-            try? FileManager.default.removeItem(at: LyricsController.file(track.lyricsKey))
+            track.files.forEach(remove)
+            LyricsController.forget(track.lyricsKey)
         }
         tracks.removeAll { ids.contains($0.id) }
         for i in playlists.indices { playlists[i].trackIDs.removeAll { ids.contains($0) } }
@@ -180,6 +220,35 @@ final class LibraryStore {
             try JSONEncoder().encode(tracks).write(to: index, options: .atomic)
             try JSONEncoder().encode(playlists).write(to: lists, options: .atomic)
         } catch { errorMessage = "The library could not be saved. \(error.localizedDescription)" }
+    }
+
+    /// A music video added as a song keeps its picture as the video and gets its sound as a separate file.
+    private static func splitVideo(_ track: inout Track) async throws {
+        guard let name = track.audioFile, let url = MediaFolder.file(name) else { return }
+        track.sound = await AtmosDeck.kind(of: url)
+        let asset = AVURLAsset(url: url)
+        guard let picture = try? await asset.loadTracks(withMediaType: .video), !picture.isEmpty, ["mp4", "mov", "m4v"].contains(url.pathExtension) else { return }
+        guard let sounds = try? await asset.loadTracks(withMediaType: .audio), !sounds.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "This video has no sound. Add it to a song from the player's menu instead."])
+        }
+        track.videoFile = name
+        // Dolby sound is played straight from the video, since copying it out can lose the Atmos description.
+        if track.sound != .standard { return }
+        let sound = "\(UUID().uuidString).m4a", target = MediaFolder.url.appending(path: sound)
+        for preset in [AVAssetExportPresetPassthrough, AVAssetExportPresetAppleM4A] {
+            guard let export = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            if preset == AVAssetExportPresetPassthrough {
+                // Only the sound track is copied.
+                let only = AVMutableComposition()
+                guard let source = sounds.first, let length = try? await asset.load(.duration), let line = only.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+                try? line.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: .zero)
+                guard let copy = AVAssetExportSession(asset: only, presetName: preset) else { continue }
+                if (try? await copy.export(to: target, as: .m4a)) != nil, (try? AVAudioFile(forReading: target)) != nil { track.audioFile = sound; return }
+            } else if (try? await export.export(to: target, as: .m4a)) != nil { track.audioFile = sound; return }
+            try? FileManager.default.removeItem(at: target)
+        }
+        throw CocoaError(.fileReadCorruptFile)
     }
 
     private static func describe(_ name: String, fallback: String) async -> Track {

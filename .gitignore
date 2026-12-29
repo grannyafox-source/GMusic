@@ -3,3 +3,6 @@
 *.xcodeproj
 DerivedData/
 App/Info.plist
+Widgets/Info.plist
+Models/*.mlpackage
+Models/out/

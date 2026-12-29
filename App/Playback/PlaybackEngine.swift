@@ -31,11 +31,13 @@ final class PlaybackEngine {
     var blend = Blend(rawValue: UserDefaults.standard.string(forKey: "sound.blend") ?? "") ?? .off { didSet { UserDefaults.standard.set(blend.rawValue, forKey: "sound.blend"); planNext() } }
     var fadeSeconds = UserDefaults.standard.object(forKey: "sound.fade") as? Double ?? 6 { didSet { UserDefaults.standard.set(fadeSeconds, forKey: "sound.fade"); planNext() } }
     var surround = UserDefaults.standard.bool(forKey: "sound.surround") { didSet { UserDefaults.standard.set(surround, forKey: "sound.surround"); if surround != oldValue { reload(at: currentTime) } } }
-    var equalizerOn = UserDefaults.standard.bool(forKey: "sound.eq") { didSet { UserDefaults.standard.set(equalizerOn, forKey: "sound.eq"); applyEqualizer() } }
-    var gains: [Float] = UserDefaults.standard.array(forKey: "sound.gains") as? [Float] ?? [Float](repeating: 0, count: 10) { didSet { UserDefaults.standard.set(gains, forKey: "sound.gains"); applyEqualizer() } }
+    /// Off sends Dolby files through the audio engine instead, where the equalizer works but the Atmos layer is lost.
+    var dolby = UserDefaults.standard.object(forKey: "sound.dolby") as? Bool ?? true { didSet { UserDefaults.standard.set(dolby, forKey: "sound.dolby"); if dolby != oldValue { let now = time(of: oldValue); reload(at: now) } } }
 
     @ObservationIgnored let videoPlayer = AVPlayer()
     @ObservationIgnored private let graph = SongGraph()
+    @ObservationIgnored private let atmos = AtmosDeck()
+    @ObservationIgnored private let videoSound = VideoSound()
     @ObservationIgnored private let apple = ApplicationMusicPlayer.shared
     @ObservationIgnored private var original: [Track] = []
     @ObservationIgnored private var videoLength = 0.0
@@ -51,7 +53,10 @@ final class PlaybackEngine {
         videoPlayer.allowsExternalPlayback = false
         graph.onEnd = { [weak self] in self?.songEnded() }
         graph.onHandover = { [weak self] in self?.handOver() }
-        applyEqualizer()
+        atmos.onEnd = { [weak self] in self?.songEnded() }
+        EqualizerEngine.shared.follow { [graph, videoSound] curve in graph.setEqualizer(curve); videoSound.set(curve) }
+        // Tells iOS that this app has more than stereo to offer, so headphones and speakers can switch over.
+        try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
         setUpRemoteCommands()
         watchSystem()
         Task { [weak self] in
@@ -64,9 +69,12 @@ final class PlaybackEngine {
     }
 
     var isAppleMusic: Bool { track?.origin == .appleMusic }
+    /// True while iOS itself renders the song's Dolby sound.
+    var usesDolby: Bool { dolby && track?.isDolby == true }
+    private func time(of dolby: Bool) -> Double { dolby && track?.isDolby == true ? atmos.time : graph.time }
 
     /// Read this inside a TimelineView; it is exact at the moment it is called.
-    var currentTime: Double { isAppleMusic ? apple.playbackTime : graph.time }
+    var currentTime: Double { isAppleMusic ? apple.playbackTime : usesDolby ? atmos.time : graph.time }
 
     // MARK: Transport
 
@@ -107,7 +115,7 @@ final class PlaybackEngine {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
             graph.outputDelay = AVAudioSession.sharedInstance().outputLatency
-            try graph.play()
+            if usesDolby { atmos.play() } else { try graph.play() }
             isPlaying = true
         } catch { isPlaying = false; errorMessage = "Audio could not start. \(error.localizedDescription)" }
         followVideo(jump: true)
@@ -115,10 +123,11 @@ final class PlaybackEngine {
     }
 
     func pause() {
-        if isAppleMusic { apple.pause() } else { graph.pause() }
+        if isAppleMusic { apple.pause() } else if usesDolby { atmos.pause() } else { graph.pause() }
         videoPlayer.pause()
         isPlaying = false
         updateNowPlaying()
+        remember()
     }
 
     func seek(to seconds: Double) {
@@ -147,8 +156,9 @@ final class PlaybackEngine {
     func refresh(_ updated: Track) {
         for i in queue.indices where queue[i].id == updated.id { queue[i] = updated }
         guard updated.id == track?.id else { return }
-        let sameVideo = updated.videoFile == track?.videoFile
+        let sameVideo = updated.videoFile == track?.videoFile, sameSong = updated.audioFile == track?.audioFile && updated.isDolby == track?.isDolby, now = currentTime
         track = updated
+        if !sameSong { reload(at: now) }
         if !sameVideo { loadVideo(for: updated); if isPlaying { followVideo(jump: true) } }
     }
 
@@ -156,7 +166,7 @@ final class PlaybackEngine {
         guard backdrop == .synced else { return }
         usesVideoSound = on
         videoPlayer.isMuted = !on
-        graph.isMuted = on
+        graph.isMuted = on; atmos.isMuted = on
     }
 
     // MARK: Loops
@@ -178,7 +188,7 @@ final class PlaybackEngine {
     private func load(_ new: Track) {
         apple.pause()
         show(new)
-        if new.origin == .appleMusic { graph.stop(); return }
+        if new.origin == .appleMusic { graph.stop(); atmos.stop(); return }
         reload(at: 0)
     }
     private func show(_ new: Track) {
@@ -187,15 +197,22 @@ final class PlaybackEngine {
         loop = nil; loopStart = nil
         usesVideoSound = false
         videoPlayer.isMuted = true
-        graph.isMuted = false
+        graph.isMuted = false; atmos.isMuted = false
         loadVideo(for: new)
         planNext()
     }
     private func reload(at seconds: Double) {
         guard let track, !isAppleMusic, let url = MediaFolder.file(track.audioFile) else { return }
         do {
-            duration = try graph.load(url, at: seconds, surround: surround)
-            if isPlaying { try graph.play() }
+            if usesDolby {
+                graph.stop()
+                atmos.load(url, at: seconds)
+                if isPlaying { atmos.play() }
+            } else {
+                atmos.stop()
+                duration = try graph.load(url, at: seconds, surround: surround)
+                if isPlaying { try graph.play() }
+            }
         } catch { isPlaying = false; errorMessage = "\(track.title) could not be opened. \(error.localizedDescription)" }
         followVideo(jump: true)
         updateNowPlaying()
@@ -209,10 +226,11 @@ final class PlaybackEngine {
         let decision = BackdropRules.decide(audio: track.origin, video: .localFile)
         backdrop = decision
         guard decision == .synced else { videoPlayer.replaceCurrentItem(with: nil); return }
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url), item = AVPlayerItem(asset: asset)
         videoLength = 0
-        videoPlayer.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        videoPlayer.replaceCurrentItem(with: item)
         Task {
+            item.audioMix = await videoSound.mix(for: asset)
             let length = (try? await asset.load(.duration).seconds) ?? 0
             guard self.track?.videoFile == track.videoFile else { return }
             videoLength = length
@@ -224,7 +242,7 @@ final class PlaybackEngine {
 
     private func planNext() {
         planning?.cancel(); plan = nil; mixNote = nil
-        guard blend != .off, !surround, repeats != .one, loop == nil, let track, track.origin == .localFile, let next = neighbor(1), next.id != track.id, next.audioFile != nil else { return }
+        guard blend != .off, !surround, repeats != .one, loop == nil, let track, track.origin == .localFile, let next = neighbor(1), next.id != track.id, next.audioFile != nil, !(dolby && (track.isDolby || next.isDolby)) else { return }
         let style = blend, seconds = fadeSeconds
         planning = Task {
             let length = track.duration ?? duration, nextLength = next.duration ?? 180
@@ -261,6 +279,7 @@ final class PlaybackEngine {
         if let loop, now >= loop.upperBound { seek(to: loop.lowerBound); return }
         if let plan, !graph.isMixing, now >= plan.mix.outAt - 0.6, now < plan.mix.outAt - 0.1, let url = MediaFolder.file(plan.next.audioFile) { try? graph.beginMix(to: url, plan: plan.mix) }
         if beats % 16 == 0 { followVideo() }
+        if beats % 200 == 0 { remember() }
     }
 
     /// Keeps the silent video in step.
@@ -278,7 +297,23 @@ final class PlaybackEngine {
         }
     }
 
-    private func applyEqualizer() { graph.setEqualizer(gains, on: equalizerOn) }
+    // MARK: Picking up where the listener left off
+
+    private struct Place: Codable { var song: UUID; var queue: [UUID]; var time: Double }
+    private func remember() {
+        guard let track, track.origin == .localFile else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(Place(song: track.id, queue: queue.map(\.id), time: currentTime)), forKey: "play.place")
+    }
+    /// Brings back the last song, paused. Also lets a widget start music when the app was closed.
+    func restore(from tracks: [Track]) {
+        guard track == nil, let data = UserDefaults.standard.data(forKey: "play.place"), let place = try? JSONDecoder().decode(Place.self, from: data) else { return }
+        let known = Dictionary(tracks.map { ($0.id, $0) }) { a, _ in a }
+        guard let song = known[place.song], !song.isMissing else { return }
+        original = place.queue.compactMap { known[$0] }.filter { !$0.isMissing }
+        queue = original
+        load(song)
+        seek(to: place.time)
+    }
 
     // MARK: Calls, headphones, route changes
 
@@ -303,7 +338,7 @@ final class PlaybackEngine {
         }
         // Switching outputs stops the audio engine, so the song is set up again where it was.
         center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph.configurationObject, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, !self.isAppleMusic, self.track != nil { self.reload(at: self.currentTime) } }
+            MainActor.assumeIsolated { if let self, !self.isAppleMusic, !self.usesDolby, self.track != nil { self.reload(at: self.currentTime) } }
         }
     }
 

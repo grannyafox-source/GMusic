@@ -9,22 +9,55 @@ targets:
   GMusic:
     type: application
     platform: iOS
-    sources: [App]
-    dependencies: [{ package: LyricsKit }, { package: ArgmaxOSS, product: WhisperKit }]
+    sources:
+      - App
+      - Shared
+      - { path: Models/VocalSplit.mlpackage, optional: true }
+    dependencies: [{ package: LyricsKit }, { package: ArgmaxOSS, product: WhisperKit }, { target: GMusicWidgets }]
     settings:
       base:
         SWIFT_VERSION: "5.0"
         PRODUCT_BUNDLE_IDENTIFIER: com.example.gmusic
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
     info:
       path: App/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIBackgroundModes: [audio]
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSAppleMusicUsageDescription: GMusic searches and plays Apple Music with your subscription. Your library is not sent anywhere else.
         UIFileSharingEnabled: true
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        NSLocalNetworkUsageDescription: GMusic connects to the Lyrica server you run at home, if you set one up.
+        # Lyrica on a home computer has no certificate, so plain connections are allowed to home networks only.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            192.168.0.0/16: { NSExceptionAllowsInsecureHTTPLoads: true }
+            10.0.0.0/8: { NSExceptionAllowsInsecureHTTPLoads: true }
+            172.16.0.0/12: { NSExceptionAllowsInsecureHTTPLoads: true }
         LSSupportsOpeningDocumentsInPlace: true
+  GMusicWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, Shared]
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.gmusic.widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: GMusic
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }

@@ -58,8 +58,10 @@ struct AppleMusicView: View {
 
     private func makeTrack(_ song: Song) -> Track {
         // A stable id per catalog song keeps imported lyrics attached to it.
-        Track(title: song.title, artist: song.artistName, album: song.albumTitle, duration: song.duration, isrc: song.isrc,
+        var track = Track(title: song.title, artist: song.artistName, album: song.albumTitle, duration: song.duration, isrc: song.isrc,
               origin: .appleMusic, catalogID: song.id.rawValue, artworkURL: song.artwork?.url(width: 600, height: 600))
+        if song.audioVariants?.contains(.dolbyAtmos) == true { track.sound = .atmos }
+        return track
     }
 
     private func play(_ song: Song) {

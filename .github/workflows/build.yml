@@ -6,7 +6,32 @@ concurrency:
   group: ${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  model:
+    name: Convert the vocal separation model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: Models/out
+          key: demucs-${{ hashFiles('Models/convert_demucs.py') }}
+      - uses: actions/setup-python@v5
+        if: steps.kept.outputs.cache-hit != 'true'
+        with: { python-version: "3.12" }
+      - name: Convert Demucs to Core ML
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+          git clone -q https://github.com/adefossez/demucs /tmp/demucs && git -C /tmp/demucs checkout -q 829d21890023800713e5dd231c67e43ecc06069b
+          pip install -q /tmp/demucs coremltools==9.0
+          python Models/convert_demucs.py Models/out --reference /tmp/demucs/test.mp3 2>&1 | grep -v Warning | tail -40
+          test -d Models/out/VocalSplit.mlpackage
+      - uses: actions/upload-artifact@v4
+        with: { name: demucs-model, path: Models/out, retention-days: 3 }
   app:
+    needs: model
     name: Build the iPhone app
     # Intel Macs: the Apple-silicon ones had long queues. Either kind builds for iPhone.
     runs-on: macos-15-intel
@@ -19,12 +44,15 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
           xcodebuild -showsdks | grep iphoneos
-      - name: Test the lyrics engine
+      - uses: actions/download-artifact@v4
+        with: { name: demucs-model, path: Models/out }
+      - name: Test the lyrics and sound engines
         run: |
           set -o pipefail
-          GMUSIC_LIVE=1 swift test --package-path LyricsKit 2>&1 | tee test.log
+          GMUSIC_LIVE=1 GMUSIC_MODEL="$PWD/Models/out" swift test --package-path LyricsKit 2>&1 | tee test.log
       - name: Create the Xcode project
         run: |
+          mv Models/out/VocalSplit.mlpackage Models/
           brew install xcodegen
           xcodegen generate
       - name: Build
@@ -45,7 +73,16 @@ jobs:
       - name: Package
         run: |
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/GMusic.app Payload/
+          APP=build/Build/Products/Release-iphoneos/GMusic.app
+          test -d "$APP/VocalSplit.mlmodelc" && test -d "$APP/PlugIns/GMusicWidgets.appex"
+          # A blank signature that only carries the App Group, so the sideloading tool knows to ask Apple for it.
+          codesign -f -s - --entitlements GMusic.entitlements --generate-entitlement-der "$APP/PlugIns/GMusicWidgets.appex"
+          codesign -f -s - --entitlements GMusic.entitlements --generate-entitlement-der "$APP"
+          codesign -d --entitlements - "$APP" "$APP/PlugIns/GMusicWidgets.appex"
+          codesign --verify --deep --strict "$APP"
+          du -sh "$APP" "$APP"/*.mlmodelc "$APP"/PlugIns/*
+          ls "$APP/PlugIns/GMusicWidgets.appex" "$APP"
+          cp -R "$APP" Payload/
           zip -qry GMusic.ipa Payload
       - uses: actions/upload-artifact@v4
         with:

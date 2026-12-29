@@ -38,18 +38,18 @@ public protocol LyricsProvider: Sendable {
 
 public enum ProviderError: LocalizedError {
     case http(Int)
-    public var errorDescription: String? { if case .http(let code) = self { return "The server answered with error \(code)." } else { return nil } }
+    public var errorDescription: String? { if case .http(let code) = self { return code == 429 ? "Too many requests for now. Try again in an hour." : "The server answered with error \(code)." } else { return nil } }
 }
 
 struct HTTP: Sendable {
     static let userAgent = "GMusic/0.1 (iOS lyrics client)"
-    static func get(_ base: String, _ query: [String: String?], headers: [String: String] = [:]) async throws -> Data? {
+    static func get(_ base: String, _ query: [String: String?], headers: [String: String] = [:], timeout: Double = 8) async throws -> Data? {
         var parts = URLComponents(string: base)!
         parts.queryItems = (parts.queryItems ?? []) + query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }.sorted { $0.name < $1.name }
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
         // URLComponents leaves "+" alone, and servers read it as a space.
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        var request = URLRequest(url: parts.url!, timeoutInterval: 8)
+        var request = URLRequest(url: parts.url!, timeoutInterval: timeout)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -112,9 +112,10 @@ struct LossyString: Decodable {
     }
 }
 
-public struct LyricsLookup: Sendable {
+public struct LyricsLookup: Codable, Sendable {
     public var results: [LyricsResult]
     public var failures: [String: String]
+    public init(results: [LyricsResult], failures: [String: String]) { self.results = results; self.failures = failures }
 }
 
 public struct ProviderManager: Sendable {
@@ -126,7 +127,8 @@ public struct ProviderManager: Sendable {
     private struct Outcome: Sendable { var id: String; var results: [LyricsResult]; var failure: String? }
 
     /// Asks every enabled source at once. One source failing never hides the others.
-    public func lookUp(_ track: TrackIdentity) async -> LyricsLookup {
+    /// `found` is called with everything so far each time a source answers, so a slow source doesn't hold up the lyrics.
+    public func lookUp(_ track: TrackIdentity, found report: (@Sendable ([LyricsResult]) async -> Void)? = nil) async -> LyricsLookup {
         await withTaskGroup(of: Outcome.self) { group in
             for provider in providers {
                 group.addTask {
@@ -138,6 +140,7 @@ public struct ProviderManager: Sendable {
             for await outcome in group {
                 found += outcome.results
                 if let failure = outcome.failure { failures[outcome.id] = failure }
+                if let report, !outcome.results.isEmpty { await report(Self.rank(found, order: providers.map(\.id), strictOrder: strictOrder)) }
             }
             return LyricsLookup(results: Self.rank(found, order: providers.map(\.id), strictOrder: strictOrder), failures: failures)
         }
@@ -162,12 +165,11 @@ public struct UnavailableSource: Identifiable, Sendable {
     public static let all: [UnavailableSource] = [
         .init(name: "Spotify", reason: "No official lyrics API. Tools that read them sign in with your private Spotify cookie."),
         .init(name: "Apple Music", reason: "Apple's API gives apps no access to lyric text."),
-        .init(name: "YouTube Music", reason: "No official lyrics API."),
+        .init(name: "YouTube Music", reason: "No official lyrics API. Some of its lyrics reach you through lrcmux."),
         .init(name: "SimpMusic Lyrics", reason: "Its server only answers SimpMusic's own apps. Needs the project's permission."),
         .init(name: "LyricsPlus", reason: "Relays other services' lyrics. Terms still to be confirmed."),
         .init(name: "Spicy Lyrics", reason: "No public API found. Import its TTML files and add the maker's name under Lyrics sources."),
-        .init(name: "QQ Music", reason: "No public API. Some of its timings reach you through Better Lyrics."),
+        .init(name: "QQ Music", reason: "No public API, and neither Lyrica nor lrcmux reads it. Some of its timings reach you through Better Lyrics and KuGou."),
         .init(name: "LyricFind", reason: "Needs a commercial contract."),
-        .init(name: "Genius lyrics", reason: "Genius's API has meanings and credits, which GMusic shows, but not the lyric text. The song page opens in the app instead."),
     ]
 }

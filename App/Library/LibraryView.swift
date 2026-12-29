@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import LyricsKit
 
 struct LibraryView: View {
@@ -41,7 +42,7 @@ struct LibraryView: View {
                 }
                 if library.isTidying { ToolbarItem(placement: .topBarLeading) { ProgressView().accessibilityLabel("Finding album details") } }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, .movie, UTType(filenameExtension: "ec3") ?? .audio, UTType(filenameExtension: "eac3") ?? .audio], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls): Task { await library.importAudio(urls) }
                 case .failure(let error): library.errorMessage = error.localizedDescription
@@ -160,8 +161,18 @@ struct TrackRow: View {
                 Text(track.isMissing ? "\(track.artist), no file yet" : track.artist).font(.subheadline).foregroundStyle(.secondary)
             }.lineLimit(1)
             Spacer()
+            SoundBadge(track: track)
             if track.videoFile != nil { Image(systemName: "film").foregroundStyle(.secondary).accessibilityLabel("Has a music video") }
         }.contentShape(.rect)
+    }
+}
+
+/// Names special sound: real Dolby files, and Apple Music songs that come in Atmos.
+struct SoundBadge: View {
+    let track: Track
+    var body: some View {
+        let text = track.sound == .atmos ? "Dolby Atmos" : track.sound == .dolby ? "Dolby" : track.isRemastered == true ? "Remaster" : nil
+        if let text { Text(text).font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize() }
     }
 }
 

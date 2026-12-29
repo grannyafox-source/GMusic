@@ -14,7 +14,7 @@ struct MusicPackage: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         var media: [String: FileWrapper] = [:], lyrics: [String: FileWrapper] = [:]
         for track in contents.tracks {
-            for name in [track.audioFile, track.videoFile, track.loopFile, track.coverFile].compactMap({ $0 }) { if let url = MediaFolder.file(name) { media[name] = try? FileWrapper(url: url) } }
+            for name in track.files { if let url = MediaFolder.file(name) { media[name] = try? FileWrapper(url: url) } }
             let words = LyricsController.file(track.lyricsKey)
             if FileManager.default.fileExists(atPath: words.path) { lyrics[words.lastPathComponent] = try? FileWrapper(url: words) }
         }
@@ -34,7 +34,7 @@ struct MusicPackage: FileDocument {
             try? FileManager.default.copyItem(at: folder.appending(path: part).appending(path: name), to: target)
         }
         for track in contents.tracks {
-            for name in [track.audioFile, track.videoFile, track.loopFile, track.coverFile] { if let name { copy(name, from: "Media", to: MediaFolder.url.appending(path: name)) } }
+            for name in track.files { copy(name, from: "Media", to: MediaFolder.url.appending(path: name)) }
             let words = LyricsController.file(track.lyricsKey)
             copy(words.lastPathComponent, from: "Lyrics", to: words)
         }

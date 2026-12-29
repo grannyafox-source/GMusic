@@ -20,7 +20,7 @@ struct NowPlayingView: View {
     @State private var importing = false
     @State private var held: LyricLine?
 
-    enum Sheet: Identifiable { case sources, ai, sound, song, artwork, upscale; var id: Self { self } }
+    enum Sheet: Identifiable { case sources, ai, sound, song, artwork, upscale, remaster; var id: Self { self } }
     enum Pick { case lyrics, video, loop }
 
     var body: some View {
@@ -42,6 +42,7 @@ struct NowPlayingView: View {
             case .sound: SoundView()
             case .song: if let track = player.track { NavigationStack { SongDetailView(track: track).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { sheet = nil } } } } }
             case .artwork: if let track = player.track { ArtworkSheet(track: track) }
+            case .remaster: if let track = player.track { RemasterSheet(track: track) }
             case .upscale: if let track = player.track { UpscaleSheet(track: track) }
             }
         }
@@ -125,7 +126,10 @@ struct NowPlayingView: View {
     private var titles: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(player.track?.title ?? "Nothing playing").fontWeight(.semibold)
-            Text(player.track?.artist ?? "").foregroundStyle(.white.opacity(0.75))
+            HStack(spacing: 6) {
+                Text(player.track?.artist ?? "").foregroundStyle(.white.opacity(0.75))
+                if let track = player.track { SoundBadge(track: track) }
+            }
         }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -159,6 +163,7 @@ struct NowPlayingView: View {
             Button("Lyrics sources, look and timing", systemImage: "quote.bubble") { sheet = .sources }
             Button("Import lyrics file", systemImage: "doc.badge.plus") { choose(.lyrics) }
             Button("AI lyrics", systemImage: "sparkles") { sheet = .ai }
+            if player.track?.origin == .localFile, player.track?.isDolby == false { Button("Remaster", systemImage: "wand.and.stars") { sheet = .remaster } }
             if player.track?.origin == .localFile {
                 Menu("Video and artwork", systemImage: "film") {
                     Button("Choose music video") { choose(.video) }
@@ -270,6 +275,7 @@ private struct RoutePicker: UIViewRepresentable {
 }
 
 struct LyricsSourcesSheet: View {
+    @Environment(PlaybackEngine.self) private var player
     @Environment(LyricsController.self) private var lyrics
     @Environment(\.dismiss) private var dismiss
     @AppStorage("lyrics.translation") private var translation = false
@@ -303,6 +309,7 @@ struct LyricsSourcesSheet: View {
                             }.contentShape(.rect)
                         }.buttonStyle(.plain)
                     }
+                    if let track = player.track { Button("Search again", systemImage: "arrow.clockwise") { Task { await lyrics.searchAgain(track) } }.disabled(lyrics.phase == .searching) }
                     if lyrics.results.contains(where: { $0.providerID == "imported" }) { Button("Remove imported lyrics", role: .destructive) { lyrics.removeImported() } }
                     ForEach(lyrics.failures.sorted(by: { $0.key < $1.key }), id: \.key) { id, why in
                         Label("\(id): \(why)", systemImage: "exclamationmark.triangle").font(.caption)
