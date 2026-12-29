@@ -1,0 +1,21 @@
+name: Try Lyrica
+on: push
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          git clone -q --depth 1 https://github.com/Wilooper/Lyrica && cd Lyrica
+          pip install -q -r requirements.txt
+          (python run.py > /tmp/server.log 2>&1 &) ; sleep 12
+          for q in "timestamps=true&word=true" "sequence=1&pass=true" "sequence=3&pass=true&timestamps=true"; do
+            curl -s -m 60 "http://127.0.0.1:9999/lyrics/?artist=Queen&song=Bohemian%20Rhapsody&$q" -o a.json
+            python - "$q" <<'P'
+          import json,sys
+          r=json.load(open('a.json')); d=r.get('data') or {}
+          print('TRY',sys.argv[1],r.get('status'),d.get('source'),'lines',len(d.get('timed_lyrics') or []),'plain length',len(d.get('lyrics') or ''),'keys',sorted(d), str(r.get('error'))[:300], 'word keys', list(((d.get('timed_lyrics') or [{}])[0].get('words') or [{}])[0]))
+          P
+          done
+          grep -iE "error|warn|block" /tmp/server.log | cut -c1-200 | tail -12
