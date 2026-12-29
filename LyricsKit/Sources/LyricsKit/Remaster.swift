@@ -42,7 +42,7 @@ public enum Remaster {
             // Compares shapes, not loudness, and never bends the tone by more than 9 dB.
             zip(wanted, have).map { w, h in min(9, max(-9, 20 * log10(max(w / max(level, 1e-6), 1e-6) / max(h / max(haveLevel, 1e-6), 1e-6)))) * strength }
         }
-        let ratio = { (a: Float, b: Float) in min(4, max(0.25, a / max(b, 1e-6))) }
+        let ratio = { (a: Float, b: Float) in min(8, max(0.125, a / max(b, 1e-6))) }
         // Width: how much side there is for each unit of middle.
         let ownWidth = own.sideLevel / own.middleLevel, wantedWidth = reference.sideLevel / reference.middleLevel
         let width = ownWidth < 0.01 ? 1 : pow(min(2, max(0.5, wantedWidth / ownWidth)), strength)
@@ -60,7 +60,7 @@ public enum Remaster {
         for round in 0..<3 {
             try Task.checkCancellation()
             let missing = reference.middleLevel / max(1e-6, try measure(out, rate: rate).middleLevel)
-            guard missing > 1.03, lift < 4 else { break }
+            guard missing > 1.03, lift < 8 else { break }
             gain *= min(1.4, missing)
             out = limit(shaped, gain: gain, ceiling: ceiling, rate: rate)
             progress(0.75 + 0.07 * Double(round))

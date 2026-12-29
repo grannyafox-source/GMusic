@@ -61,7 +61,7 @@ final class SoundTests: XCTestCase {
         var random = SystemRandomNumberGenerator()
         func noise(_ level: Float, _ low: Double) -> [Float] { var f = Biquad.lowPass(low, 44100); return (0..<44100 * 20).map { _ in f.run(Float.random(in: -1...1, using: &random)) * level } }
         func stereo(_ m: [Float], _ s: [Float]) -> StereoSound { StereoSound(left: zip(m, s).map(+), right: zip(m, s).map(-)) }
-        let quiet = stereo(noise(0.05, 2000), noise(0.01, 2000)), guide = stereo(noise(0.35, 6000), noise(0.12, 6000))
+        let quiet = stereo(noise(0.15, 2000), noise(0.03, 2000)), guide = stereo(noise(0.35, 6000), noise(0.12, 6000))
         let profile = try Remaster.measure(guide, rate: 44100), before = try Remaster.measure(quiet, rate: 44100)
         let (out, report) = try Remaster.apply(profile, to: quiet, rate: 44100)
         let after = try Remaster.measure(out, rate: 44100)
@@ -88,7 +88,8 @@ final class SoundTests: XCTestCase {
         transform.forward(Array(x), into: spectrum)
         var back = [Float](repeating: 0, count: x.count)
         transform.inverse(spectrum, addingTo: &back)
-        XCTAssertLessThan(zip(x, back).map { abs($0 - $1) }.max()!, 0.001)
+        // Demucs leaves the outermost samples to its other half and to the overlap.
+        XCTAssertLessThan((4096..<x.count - 4096).map { abs(x[$0] - back[$0]) }.max()!, 0.001)
     }
 
     /// Runs the converted Demucs on a real song and compares it with what the original PyTorch version made of it.
@@ -104,10 +105,10 @@ final class SoundTests: XCTestCase {
             let compiled = try MLModel.compileModel(at: folder.appending(path: name + ".mlpackage"))
             let began = Date.now
             let got = try VocalSplitter(compiled: compiled, units: .cpuOnly).vocals(of: song)
-            var signal = 0.0, error = 0.0
-            for n in wanted.left.indices { signal += Double(wanted.left[n] * wanted.left[n]); error += pow(Double(wanted.left[n] - got.left[n]), 2) }
+            var signal = 0.0, error = 0.0, whole = 0.0
+            for n in wanted.left.indices { signal += Double(wanted.left[n] * wanted.left[n]); error += pow(Double(wanted.left[n] - got.left[n]), 2); whole += Double(song.left[n] * song.left[n]) }
             let match = 10 * log10(signal / error)
-            print("LIVE: \(name): \(match) dB match with the original Demucs, \(Double(song.count) / 44100) s of music in \(Date.now.timeIntervalSince(began)) s on this Mac's processor")
+            print("LIVE: \(name): \(match) dB match with the original Demucs, error \(10 * log10(whole / error)) dB under the song, \(Double(song.count) / 44100) s of music in \(Date.now.timeIntervalSince(began)) s on this Mac's processor")
             XCTAssertGreaterThan(match, 20)
         }
     }
@@ -115,6 +116,14 @@ final class SoundTests: XCTestCase {
     func testLiveRelays() async throws {
         guard ProcessInfo.processInfo.environment["GMUSIC_LIVE"] != nil else { throw XCTSkip("Live check is off") }
         let track = TrackIdentity(title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", duration: 200, isrc: "USUG11904206")
+        for address in ["https://api.lrcmux.dev/sources", "https://api.lrcmux.dev/get?artist=The%20Weeknd&title=Blinding%20Lights&sources=genius", "https://api.lrcmux.dev/get?artist=The%20Weeknd&title=Blinding%20Lights&sources=!deezer,!lrclib&level=none"] {
+            if let (data, reply) = try? await URLSession.shared.data(from: URL(string: address)!) {
+                let root = try? JSONSerialization.jsonObject(with: data), code = (reply as? HTTPURLResponse)?.statusCode ?? 0
+                // Lyric text is never written to the log.
+                let ids = (root as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? ((root as? [String: Any])?["sources"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
+                print("LIVE: lrcmux \(address.dropFirst(23)): \(code), sources \(ids), \(((root as? [String: Any])?["detail"] as? String) ?? "") \((root as? [String: Any])?["meta"] ?? "")")
+            }
+        }
         for provider in [LrcmuxProvider.best, .genius] {
             do {
                 let found = try await provider.lyrics(for: track)

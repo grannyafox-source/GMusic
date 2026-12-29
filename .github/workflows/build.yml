@@ -15,18 +15,21 @@ jobs:
         id: kept
         with:
           path: Models/out
-          key: demucs-${{ hashFiles('Models/convert_demucs.py') }}
+          key: demucs-${{ hashFiles('Models/convert_demucs.py', '.github/workflows/build.yml') }}
       - uses: actions/setup-python@v5
         if: steps.kept.outputs.cache-hit != 'true'
         with: { python-version: "3.12" }
       - name: Convert Demucs to Core ML
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng
           pip install -q torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
           git clone -q https://github.com/adefossez/demucs /tmp/demucs && git -C /tmp/demucs checkout -q 829d21890023800713e5dd231c67e43ecc06069b
           pip install -q /tmp/demucs coremltools==9.0
-          python Models/convert_demucs.py Models/out --reference /tmp/demucs/test.mp3 2>&1 | grep -v Warning | tail -40
+          # The sample song has no singing, so a spoken voice is laid over it.
+          espeak-ng -s 130 -p 60 -a 200 -w /tmp/voice.wav "Paper boats are floating down the river tonight, and I am waiting by the water for the morning light to come"
+          ffmpeg -v error -i /tmp/demucs/test.mp3 -i /tmp/voice.wav -filter_complex "[0]volume=0.6[a];[1]volume=0.8[b];[a][b]amix=inputs=2:normalize=0" -t 12 /tmp/song.wav
+          python Models/convert_demucs.py Models/out --reference /tmp/song.wav 2>&1 | grep -v Warning | tail -40
           test -d Models/out/VocalSplit.mlpackage
       - uses: actions/upload-artifact@v4
         with: { name: demucs-model, path: Models/out, retention-days: 3 }
@@ -51,11 +54,13 @@ jobs:
           set -o pipefail
           GMUSIC_LIVE=1 GMUSIC_MODEL="$PWD/Models/out" swift test --package-path LyricsKit 2>&1 | tee test.log
       - name: Create the Xcode project
+        if: ${{ !cancelled() }}
         run: |
           mv Models/out/VocalSplit.mlpackage Models/
           brew install xcodegen
           xcodegen generate
       - name: Build
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           xcodebuild -project GMusic.xcodeproj -scheme GMusic -configuration Release -sdk iphoneos \

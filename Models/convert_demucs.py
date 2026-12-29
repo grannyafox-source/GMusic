@@ -135,7 +135,7 @@ def main():
     if args.reference:  # The original PyTorch answer for a real song, which the Swift version must match.
         from demucs.apply import apply_model
         import subprocess
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", args.reference, "-t", "20", "-ac", "2", "-ar", "44100", "-f", "f32le", "-"], capture_output=True, check=True).stdout
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", args.reference, "-t", "12", "-ac", "2", "-ar", "44100", "-f", "f32le", "-"], capture_output=True, check=True).stdout
         song = torch.from_numpy(np.frombuffer(raw, np.float32).reshape(-1, 2).T.copy())
         with torch.no_grad():
             vocals = apply_model(model, song[None], shifts=0, overlap=0.25)[0, VOCALS]
