@@ -41,7 +41,7 @@ struct AILyricsSheet: View {
                     if task == .mine {
                         Section("Your lyrics") {
                             TextEditor(text: $mine).frame(minHeight: 180).accessibilityLabel("Your lyrics")
-                            if mine.isEmpty, let genius = lyrics.results.first(where: { $0.providerID == "geniuswords" || $0.id.hasPrefix("lyrica-genius") }) {
+                            if mine.isEmpty, let genius = lyrics.results.first(where: { $0.id.hasPrefix("lyrica-genius") }) {
                                 Button("Start from the Genius words") { mine = genius.document.lines.map(\.text).filter { !($0.hasPrefix("[") && $0.hasSuffix("]")) }.joined(separator: "\n") }
                             }
                             if mine.isEmpty, let current = lyrics.current { Button("Start from the current lyrics") { mine = current.document.lines.map { ($0.isSecondVoice ? "> " : "") + $0.text }.joined(separator: "\n") } }

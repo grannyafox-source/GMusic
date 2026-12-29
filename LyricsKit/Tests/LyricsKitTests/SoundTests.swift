@@ -11,14 +11,14 @@ final class SoundTests: XCTestCase {
         XCTAssertEqual(result.document.lines.count, 1)
         XCTAssertEqual(result.document.lines[0].text, "Paper boats"); XCTAssertEqual(result.document.level, .syllable)
         XCTAssertEqual(result.document.lines[0].words[0].syllables[1].end, 1.9); XCTAssertEqual(result.providerName, "KuGou through lrcmux")
-        let genius = #"{"track":{"title":"Song","artist":"Singer"},"meta":{"source":{"id":"genius","name":"Genius"},"level":"none"},"lines":[{"text":"One"},{"text":"Two words"}]}"#
-        let plain = try XCTUnwrap(LrcmuxProvider.genius.read(Data(genius.utf8), for: song).first)
-        XCTAssertEqual(plain.document.level, .unsynced); XCTAssertEqual(plain.document.lines.map(\.text), ["One", "Two words"])
     }
     func testLyricaReply() throws {
         let words = #"{"status":"success","data":{"source":"apple_music","artist":"Singer","title":"Song","timed_lyrics":[{"text":"Look up","start_time":500,"end_time":1500,"words":[{"word":"Look","start":500,"end":900},{"word":"up","start":900,"end":1500}]}]}}"#
         let timed = try XCTUnwrap(LyricaProvider.read(Data(words.utf8), for: song, tag: "timed"))
         XCTAssertEqual(timed.document.lines[0].text, "Look up"); XCTAssertEqual(timed.document.level, .word); XCTAssertEqual(timed.providerName, "Apple Music through Lyrica")
+        let genius = #"{"status":"success","data":{"source":"genius","artist":"Singer","title":"Song","lyrics":"One\nTwo words"}}"#
+        let plain = try XCTUnwrap(LyricaProvider.read(Data(genius.utf8), for: song, tag: "genius"))
+        XCTAssertEqual(plain.document.level, .unsynced); XCTAssertEqual(plain.document.lines.map(\.text), ["One", "Two words"]); XCTAssertTrue(plain.id.hasPrefix("lyrica-genius"))
         XCTAssertNil(try LyricaProvider.read(Data(#"{"status":"error"}"#.utf8), for: song, tag: "timed"))
         XCTAssertEqual(LyricaProvider.url(" 192.168.1.20:9999/ ")?.absoluteString, "http://192.168.1.20:9999")
         XCTAssertNil(LyricaProvider.url("")); XCTAssertNil(LyricaProvider.url("ftp://x"))
@@ -116,15 +116,7 @@ final class SoundTests: XCTestCase {
     func testLiveRelays() async throws {
         guard ProcessInfo.processInfo.environment["GMUSIC_LIVE"] != nil else { throw XCTSkip("Live check is off") }
         let track = TrackIdentity(title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", duration: 200, isrc: "USUG11904206")
-        for address in ["https://api.lrcmux.dev/sources", "https://api.lrcmux.dev/get?artist=The%20Weeknd&title=Blinding%20Lights&sources=genius", "https://api.lrcmux.dev/get?artist=The%20Weeknd&title=Blinding%20Lights&sources=!deezer,!lrclib&level=none"] {
-            if let (data, reply) = try? await URLSession.shared.data(from: URL(string: address)!) {
-                let root = try? JSONSerialization.jsonObject(with: data), code = (reply as? HTTPURLResponse)?.statusCode ?? 0
-                // Lyric text is never written to the log.
-                let ids = (root as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? ((root as? [String: Any])?["sources"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
-                print("LIVE: lrcmux \(address.dropFirst(23)): \(code), sources \(ids), \(((root as? [String: Any])?["detail"] as? String) ?? "") \((root as? [String: Any])?["meta"] ?? "")")
-            }
-        }
-        for provider in [LrcmuxProvider.best, .genius] {
+        for provider in [LrcmuxProvider.best] {
             do {
                 let found = try await provider.lyrics(for: track)
                 print("LIVE: \(provider.name): " + (found.first.map { "\($0.providerName), \($0.document.level.label), \($0.document.lines.count) lines, match \($0.match)" } ?? "nothing"))

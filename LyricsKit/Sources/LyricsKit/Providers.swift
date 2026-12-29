@@ -170,6 +170,7 @@ public struct UnavailableSource: Identifiable, Sendable {
         .init(name: "LyricsPlus", reason: "Relays other services' lyrics. Terms still to be confirmed."),
         .init(name: "Spicy Lyrics", reason: "No public API found. Import its TTML files and add the maker's name under Lyrics sources."),
         .init(name: "QQ Music", reason: "No public API, and neither Lyrica nor lrcmux reads it. Some of its timings reach you through Better Lyrics and KuGou."),
+        .init(name: "Genius words", reason: "Genius gives apps meanings and credits, but not the words. Your own Lyrica server can add them. You can also open the Genius page in the app."),
         .init(name: "LyricFind", reason: "Needs a commercial contract."),
     ]
 }

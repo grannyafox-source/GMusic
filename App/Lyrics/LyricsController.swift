@@ -29,7 +29,7 @@ final class LyricsController {
     /// Built when needed, so a key added in Settings is used straight away.
     static var available: [any LyricsProvider] {
         [UnisonProvider(), LRCRedProvider(), BetterLyricsProvider(key: Secrets.betterLyrics.value), PaxsenixProvider(key: Secrets.paxsenix.value), LRCLIBProvider(),
-         LrcmuxProvider.best, LrcmuxProvider.genius, LyricaProvider(address: UserDefaults.standard.string(forKey: "lyrica.address")), MusixmatchProvider(key: Secrets.musixmatch.value), NetEaseProvider()]
+         LrcmuxProvider.best, LyricaProvider(address: UserDefaults.standard.string(forKey: "lyrica.address")), MusixmatchProvider(key: Secrets.musixmatch.value), NetEaseProvider()]
     }
     /// The saved order, with sources added by an update placed at the end.
     private static func savedOrder() -> [String] {

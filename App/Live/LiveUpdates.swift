@@ -133,7 +133,7 @@ struct LyricaSection: View {
             }.disabled(isTesting || LyricaProvider.url(address) == nil)
             if let result { Text(result).font(.footnote) }
         } header: { Text("Lyrica server (optional)") } footer: {
-            Text("Genius words already work without this. If you run Lyrica on your PC, enter the PC's address here to add its sources.")
+            Text("Lyrica is a free program for your PC that can add Genius words and more sources. Start it there, then enter the PC's address with :9999 after it. Your iPhone and PC must be on the same Wi-Fi.")
         }
     }
 }

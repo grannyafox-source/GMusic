@@ -167,8 +167,6 @@ def main():
     import coremltools.optimize.coreml as cto
     small = cto.linear_quantize_weights(package, cto.OptimizationConfig(cto.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_channel")))
     small.save(str(out / "VocalSplit.mlpackage"))
-    if args.reference:
-        package.save(str(out / "VocalSplitFull.mlpackage"))
 
 
 if __name__ == "__main__":

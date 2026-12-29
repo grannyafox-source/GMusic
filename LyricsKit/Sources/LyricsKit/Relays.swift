@@ -27,7 +27,7 @@ enum TimedReply {
     }
 }
 
-/// lrcmux (https://lrcmux.dev): an open project that asks Genius, Deezer, KuGou, NetEase, YouTube Music and LRCLIB.
+/// lrcmux (https://lrcmux.dev): an open project that asks Deezer, KuGou and YouTube Music. (Its public server leaves Genius out.)
 /// The public server allows about 45 requests an hour, so answers are kept on the phone.
 public struct LrcmuxProvider: LyricsProvider {
     public let id: String, name: String
@@ -35,8 +35,6 @@ public struct LrcmuxProvider: LyricsProvider {
     private let level: String
     /// The best timing from any of its sources except LRCLIB, which GMusic asks itself.
     public static let best = LrcmuxProvider(id: "lrcmux", name: "lrcmux", sources: "!lrclib", level: "word")
-    /// Genius's words. Genius has no timing, so these are for reading or for the AI to time.
-    public static let genius = LrcmuxProvider(id: "geniuswords", name: "Genius words", sources: "genius", level: "none")
 
     public func lyrics(for track: TrackIdentity) async throws -> [LyricsResult] {
         let query: [String: String?] = ["artist": track.artist, "title": track.title, "album": track.album, "isrc": track.isrc,
